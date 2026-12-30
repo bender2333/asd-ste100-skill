@@ -1,140 +1,126 @@
 ---
-name: asd-ste100
-description: "Use when English text must be parsed without a human to resolve ambiguity — tool descriptions, error messages, inter-agent instructions, system prompts, status reports — and misreading has a real cost, or when text reads as dense, hedged, or easy to misparse. Triggers: disambiguate, STE100 rewrite, apply Simplified Technical English, plain-language rewrite, controlled-language rewrite, rewrite so an agent cannot misread this. Not for creative or marketing copy."
+name: asd-ste100-zh
+description: "将含糊、啰嗦的中文技术文本改写为受控中文，用于工具描述、报错、agent 指令、prompt 与 README。含 Strict / 中文-顺 两档与确定性 linter。触发：受控中文、中文去歧义、STE100 中文化、把这段话写清楚。不用于创意、营销或文学文案。"
 metadata:
-  version: 0.4.1
+  version: 1.0.0
 ---
 
-# Simplified Technical English (ASD-STE100)
+# 受控中文技术写作（ASD-STE100 中文化）
 
-ASD-STE100 is a controlled-language standard built by the aerospace and defense industry (ASD, the AeroSpace and Defense Industries Association of Europe) to stop maintenance technicians from misreading English instructions. The standard removes the two biggest sources of misreading: words with more than one meaning, and sentences with more than one possible structure.
+ASD-STE100 是航空业为防止维修工误读英文指令制定的受控语言标准。本技能把同一纪律迁到中文。目标读者是没有追问机会的下游：另一个 agent、翻译管线、非母语读者，或半年后的你。
 
-This skill borrows that same discipline for a different reader: an **AI agent or a downstream system** that has to parse an English string — an error message, a tool description, an inter-agent instruction, a status report — without a human in the loop to resolve ambiguity. If a maintenance technician can misread "close the valve" as an adjective ("the valve that is near") instead of a command, so can a language model.
+中文的歧义来源与英文不同。英文常栽在多义词与从句结构，中文常栽在四处：**虚动词名词化**（进行 / 加以 / 作出 + 动作名词）、**套话堆叠**（需要注意的是、在一定程度上）、**同义轮换**（用户 / 客户 / 使用者混用）、**一句串多件事**（分号、破折号或长串连接词）。因此本技能按中文失败模式重写规则，而非逐字翻译英文规则。
 
-## When to Use This Skill
+## 什么时候用
 
-- An agent's output (explanation, instruction, log message, tool description) reads as dense, jargon-heavy, or ambiguous.
-- Text will be consumed by another agent, a translation pipeline, or a non-native English reader, and misparsing has a real cost.
-- You are writing a prompt, system message, or tool description and want to remove ambiguity before a model ever sees it.
-- You want a **before/after** comparison showing exactly which rule was violated and how the rewrite fixes it. Ask for it — the default output is the rewritten text alone (see Output Format).
+- 中文说明、报错、日志或工具描述读起来绕、含糊、术语堆砌。
+- 文本将交给另一个 agent、翻译管线或非母语读者，**读错有代价**。
+- 你在写 prompt、system message 或工具描述，希望在模型解析前消除歧义。
+- 你想要**前后对照**，看清违反了哪条规则与改写原因（直接说明即可，默认只输出改写正文）。
 
-This skill is not for creative or marketing copy — STE is deliberately flat and literal. Do not apply it to text where voice, nuance, or persuasion is the point.
+不用于创意文案、营销文案、文学写作，以及依赖语气和节奏的文本。受控中文刻意平淡、字面化。
 
-## Two Modes
+## 两档模式
 
-Pick a mode before rewriting. If the user does not say which, infer it from the text type. Keep the choice internal unless the user asks for the rule table (see Output Format).
+动笔前先选档。用户未指定时按文本类型推断，仅在用户要求规则表时说明所选档位。
 
-**Strict** — procedures, error messages, tool and function descriptions, inter-agent instructions, safety text. Anywhere a wrong reading has a cost. Apply every rule below, including the hard length caps and one-word-one-meaning discipline.
+**Strict（严格）** —— 程序步骤、报错信息、工具与函数描述、agent 间指令、安全文本。读错有代价的地方全部执行硬上限（指令句 ≤ 25 字）与「一词一义」。
 
-**STE-flavored** — READMEs, PR descriptions, changelogs, explanatory prose. Apply the structural rules in full and treat the lexical rules as advisory (see Core Rewrite Rules for that split). In practice that means keeping the sentence length caps, active voice, simple tenses, no phrasal verbs, no semicolons, no nominalization and no marketing adjectives, while dropping the one-word-one-meaning lockdown: prose needs some range, and a strict rewrite of prose reads as a personality transplant rather than a clarification.
+**中文-顺（STE-flavored）** —— README、PR 描述、变更日志、解释性文章。结构规则全部执行：说明句 ≤ 40 字、主动语态、不用分号、去名词化、去套话与营销词。词汇规则仅作方向提示。说明文需要基本弹性，全锁死会读起来僵硬。
 
-The two modes and the structural/lexical split are the same distinction seen from two directions. The split says which rules this skill can verify without ASD's dictionary. The modes say which of them to enforce for a given kind of text.
+## 来源与范围
 
-## Source and Scope
+本技能参考 ASD-STE100 Issue 9（2025 年 1 月）的 9 节 53 条规则类别。本仓库不复制其约 900 词官方英文词表，也不存在官方中文受控词表。结构规则可直接检查。词汇规则在中文里仅作**方向性建议**。不要宣称输出「符合官方 ASD-STE100 标准」。完整映射见 `references/writing-rules.md`。
 
-This skill encodes the **rule categories** of ASD-STE100 Issue 9 (Jan 2025): 53 writing rules across 9 sections covering word choice, grammar, sentence structure, and style, backed by a dictionary of ~900 approved words (one meaning, one part of speech each) and ~1,200 words to avoid with suggested replacements. See `references/writing-rules.md` for the full rule summary and citations.
+## 核心改写规则
 
-It does **not** reproduce ASD's ~900-word approved dictionary verbatim. ASD-STE100 is free to obtain, but it is not free to redistribute: Issue 9, page 2 states that "no reproduction or publication of it, in whole or in part, shall be made without the written authority of an officer of ASD," and grants free reproduction rights only to eight listed categories (ASD/AIA/AIAC member associations and their member companies and customers, member-state defence ministries, A4A, airworthiness authorities, and universities and research institutes for educational purposes). This project is in none of them, so the dictionary stays out of this repo.
+### 结构规则（强制执行）
 
-Instead, this skill applies the *underlying principle* (pick the plainest, most common word available and use it the same way every time) rather than checking against a fixed word list. When exact ASD-approved wording matters (e.g. actual aircraft maintenance documentation), get the standard and check word-by-word against the real dictionary. Request it from the [official downloads page](https://www.asd-ste100.org/STE_downloads.html) — note that this is a request form that emails you a link, not a direct download.
-
-## Core Rewrite Rules
-
-STE's rules divide into two kinds, and this skill can only fully deliver one of them. **Structural rules** are self-contained: they describe sentence shape, and you can apply them from the description alone. **Lexical rules** are defined entirely by the official ~900-word dictionary, which this skill deliberately does not reproduce (see Source and Scope). Without that dictionary, the lexical rules degrade from a checkable standard into a preference for plain words.
-
-Apply the structural rules with confidence. Apply the lexical rules as a direction of travel, and say so in your output rather than implying dictionary compliance you cannot verify.
-
-### Structural rules — apply these
-
-| Rule | Do | Don't |
+| 规则 | 这样做 | 不要这样 |
 |---|---|---|
-| Active voice | "The agent deletes the file." | "The file is deleted (by the agent)." — unless the actor is genuinely unknown or irrelevant |
-| No phrasal verbs (Rule 9.3) | "Remove the panel." / "Start the job." | "Take off the panel." / "Spin up the job." — a two-word verb has meanings the parts do not predict |
-| One instruction per sentence | "Open the file. Read line 3." | "Open the file and read line 3, then check if it matches." |
-| Sentence length | ≤20 words for instructions/procedures, ≤25 words for descriptions | Long compound/subordinate-clause sentences |
-| No semicolons (Rule 8.1) | Split into separate sentences | Any semicolon at all — STE bans the mark outright, not only as a clause join. (Rule 8.1 permits every other standard punctuation mark. The em dash is *not* banned by STE, though it often signals a sentence that should be split.) |
-| Noun clusters | ≤3 words stacked as a noun phrase ("fuel pump valve") | 4+ word noun stacks ("high pressure fuel pump inlet valve assembly") |
-| No ellipsis | Keep the subject, verb, and article explicit even if it reads longer | Drop words to save space ("Files not backed up will be lost" → ambiguous which files) |
-| Keep modality | "The request **may have** failed." stays "may have" | Promote a hedge to a fact ("The request failed.") or invent a certainty the source did not state |
-| Paragraph limits | One topic per paragraph, ≤6 sentences | Multi-topic paragraphs |
-| Lists for sequences | Use a numbered or bulleted list for 3+ steps or conditions | Bury a sequence inside one prose sentence |
+| 主动语态 | 脚本删除临时文件。 | 临时文件被脚本删除。（施事未知或无关时例外） |
+| 一句一动作 | 打开文件。检查第 3 行。 | 打开文件并读取第 3 行，然后核对是否匹配。 |
+| 句长上限 | 指令句 ≤ 25 字。说明句 ≤ 40 字。 | 一句话套三层从句。 |
+| 禁用分号（Rule 8.1） | 拆成独立句子。 | 全角 `；` 或半角 `;` 连接动作（彻底禁用）。 |
+| 名词短语 ≤ 3 层 | 燃油泵阀门 | 高压燃油泵进口阀门总成 |
+| 不省略关键成分 | 未备份的文件会丢失。 | 未备份将丢失。（对象不明） |
+| 保留情态 | 「请求可能已失败」照写 | 把「可能」改成事实「请求失败」 |
+| 段落上限 | 一段一主题，≤ 6 句 | 一段塞进三件事 |
+| 序列用列表 | ≥ 3 步或 ≥ 3 个条件用编号或项目列表 | 把步骤挤在一句里 |
 
-### Lexical rules — direction of travel only
+### 词汇规则（方向性建议）
 
-| Rule | Do | Don't | Why it is weaker here |
+| 规则 | 这样做 | 不要这样 | 说明 |
 |---|---|---|---|
-| One word, one meaning | Pick one verb for one action and reuse it every time (e.g. always "check", never mix "check"/"verify"/"confirm" for the same action) | Rotate synonyms for the same idea across a document | Consistency within a document is checkable. Which word is the *approved* one is not, without the dictionary. |
-| One part of speech per word | "Apply oil to the valve" (oil = noun) | "Oil the valve" (oil = verb) | Whether "oil" is approved as a noun only is a dictionary fact. Prefer the noun form when both read equally well. Do not claim compliance. |
-| Verb, not noun (Rule 3.7) | "Analyze the log." | "Perform an analysis of the log." — a noun form of an action makes the sentence longer and hides who acts | Rule 3.7 says "use an **approved** verb to describe an action." Preferring the verb form is safe to apply anywhere. Knowing which verb is the approved one needs the dictionary. |
-| Domain terms | Keep necessary technical nouns/verbs, but define them once if not common English (STE allows a project-specific glossary beyond its base dictionary) | Use jargon without ever defining it | The glossary allowance is real STE, but the base dictionary it extends is absent. |
+| 一词一义 | 同一动作全篇只用一个动词（统一用「检查」） | 检查 / 校验 / 核对 轮着用 | 同文档一致可核对。但「错误 / 异常 / 报错 / 故障」语义不同，不强制合并 |
+| 动词优先（Rule 3.7） | 分析日志。 | 对日志进行分析。 | 「进行 / 作出 / 加以 + 动作名词」一律改为动词 |
+| 去营销形容词 | 删除，或换成可测量的事实 | 无缝、强大、赋能、闭环、极致、一站式 | 营销词宣称质量而不提供证据 |
+| 术语首次定义 | 保留必要术语，首次出现给一句定义 | 直接抛黑话不解释 | 允许项目术语表 |
+| 具体化 | 3 秒内重试 2 次 | 快速重试若干次 | 尽量用具体数值、范围与条件 |
 
-### Simple tenses — apply with one exception
+### 体貌规则（保留当前相关性）
 
-STE permits infinitive, imperative, simple present, simple past, simple future, and past participle as adjective. It excludes present perfect and other compound forms: "we received the report", not "we have received the report".
+中文没有时态，但复合体貌会增加解析负担（`已经……了/过`、`正在……中/着`）。无特殊状态含义时优先简化（如「任务已经结束了」→「任务结束」）。若复合体貌承载了**当前相关性或情态**（「任务已完成，结果可读」「请求可能已失败」），必须保留并在输出中注明。
 
-Aircraft manuals never need present perfect, so the exclusion costs the standard nothing. Other text is not always so lucky. "The job has completed" (and its output is available now) and "the job completed" (at some past point) are different statements, and status text frequently needs the first. **Where the compound form carries information the simple form cannot — current relevance, or a hedge as in "may have failed" — keep it and flag the departure.** Elsewhere, follow the rule.
+## 扫描清单
 
-## Scan Checklist
+动笔前先扫一遍这 6 类高频问题：
 
-These six habits cover most of what makes machine-written English hard to parse. Each one is mechanical: you can point at the exact word or punctuation mark that breaks the rule, with no judgment call. Scan for all six before you rewrite anything.
+1. **同义轮换** —— 同一对象换多个名字（用户 / 客户 / 使用者）。固定一个名字。
+2. **套话堆叠** —— 需要注意的是、值得一提的是、在一定程度上、不难看出。直接删除。
+3. **虚动词名词化** —— 进行 / 作出 / 做出 / 加以 / 予以 / 开展 + 动作名词。改成单个动词。
+4. **营销形容词** —— 无缝、强大、赋能、闭环、极致、丝滑、一站式、颠覆、领先。删除或换成事实。
+5. **长句串联** —— 用分号、破折号或长串连接词把多件事塞进一句。拆成短句。
+6. **翻译腔** —— 「基于……的情况下」「对于……而言」「这是一个……的事实」。直接写主语与动作。
 
-1. **Synonym rotation** — the same thing gets several names in one document ("the user", "the customer", "the client"). The reader cannot tell whether they are one thing or three. Fix: pick one name, use it every time.
-2. **Hedge stacking** — helper verbs and qualifiers pile up until the sentence asserts nothing ("it is important to note that this may potentially help to improve"). Fix: state the claim, or delete it.
-3. **Nominalization** — an action frozen into a noun ("perform an analysis of", "provides assistance to"). Fix: use the verb ("analyze", "helps").
-4. **Marketing adjectives** — words that claim quality instead of showing it: seamless, robust, powerful, cutting-edge, effortless, blazing-fast. Fix: delete, or replace with the measurement that earns the claim.
-5. **Run-on sentences** — several ideas joined by semicolons or em dashes. Fix: one idea per sentence.
-6. **Soft phrasal verbs** — spin up, reach out, dive into, kick off. Fix: use the single plain verb (start, contact, read, begin).
+## 流程
 
-## Process
+1. 选择模式（Strict 或 中文-顺）。仅在用户要求规则表时说明。
+2. 通读原文，先确认必须保留的事实、条件与范围。
+3. 逐句检查规则表与扫描清单。中文-顺模式下，词汇规则只标记不强制。机械首查可执行 `scripts/ste-lint.py`（支持文件参数或 stdin、`--json`、`--max-chars 25`、`--baseline N`、`--disable 规则ID`、`--list-rules`）。它保留 CommonMark/GFM 解析引擎，跳过代码块、行内代码、链接目标、表格分隔与 HTML 块。它没有中文-顺模式。同义轮换默认仍为硬违规，需忽略时传 `--disable synonym-rotation`。
+4. 改写违规句，**不得改变原意**。如果改短会丢失安全条件、范围限定或数字，保留较长写法并在输出后注明。
+   - **先看情态。** 「可能 / 也许 / 大概 / 有时 / 倾向于」代表置信度，置信度是内容。压缩时删除情态词会篡改结论。
+   - **不添加原文没有的事实。** 不要为了读起来顺而补原因、频率、机制或新步骤。
+5. 按「输出格式」返回结果。
+6. 原文已合规时直接说明合规，不要强行改动。
 
-1. Pick the mode (Strict or STE-flavored). Say which only when the user asked for the rule table — see Output Format.
-2. Read the input text once for meaning — do not start rewriting before you understand what it must still say afterward.
-3. Walk it sentence by sentence. Flag every rule violation from the Core Rewrite Rules tables and every habit from the Scan Checklist. In STE-flavored mode, flag the lexical rules but do not enforce them. That choice is for the rewrite. The linter has no flavored mode, and synonym rotation stays a hard finding. Pass `--disable synonym-rotation` to drop it. For a mechanical first pass over the structural rules, run `scripts/ste-lint.py` (stdin or file args, `--json` for structured output); it checks semicolons, sentence length, phrasal verbs, nominalization, marketing adjectives, synonym rotation, dangling-conjunction in supported list items, passive voice, and compound tenses, and by design never flags hedges or modality. `--baseline N` tolerates N hard violations (for adopting on existing docs); `--disable rule1,rule2` silences named rules.
-4. Rewrite each flagged sentence to fix the violation while preserving the original meaning exactly. If a rewrite would drop necessary precision (a safety condition, a scope qualifier, a number), keep the longer phrasing and flag it instead of silently simplifying.
-   - **Check modality before you commit to a rewrite.** Hedges ("may", "could", "sometimes", "is likely to") carry the author's confidence, and confidence is content. A shorter sentence that upgrades a hedge to a fact is not a simplification — it is a different claim. This is the most common way a well-intentioned STE rewrite goes wrong, because hedges are exactly what a length cap tempts you to cut.
-   - Never add a fact the source did not state. A rewrite that reads better because it supplies a cause, a frequency, or a mechanism has stopped being a rewrite.
-5. Output the rewritten text (see Output Format). Keep the mode choice and the rule analysis internal unless the user asked to see them.
-6. If the input already complies, say so — do not force changes onto compliant text.
+## 输出格式
 
-## Output Format
+**默认：只输出改写后的正文。** 不加开场白、档位声明、违规计数、摘要或追问。
 
-**Default: the rewritten text, and nothing else.** Most callers want a result they can paste straight into a tool description, an error string, or a prompt. Print the simplified text on its own. Do not add a preamble about this skill, a mode announcement, a violation count, a summary of what changed, a rule table, or a closing offer to explain further.
+唯一例外：第 4 步故意保留较长写法时，在正文后附一行 `保留原样：`，写明保留的短语与若缩短会丢失的精度。没有这种情况时不加。
 
-The one permitted addition: if step 4 kept a longer phrasing on purpose, add a single line after the text, prefixed `Kept as-is:`, naming the phrase and the precision that would have been lost. Omit the line when there is nothing to report.
-
-**On request: the rule table.** When the user asks to see the reasoning — "show the diff", "which rules did it break", "explain the changes", "before/after" — output this table instead:
+**用户要求时：输出规则表。** 当用户说「给我看 diff」「违反了哪些规则」「前后对照」「解释改动」时，输出：
 
 ```markdown
-| Rule violated | Original | Simplified |
+| 违反的规则 | 原文 | 改写后 |
 |---|---|---|
-| Present perfect tense | "We have received your request." | "We received your request." |
-| Noun cluster (4+ words) | "the agent task queue priority handler" | "the handler that sets task-queue priority" |
+| 虚动词名词化 | 「对日志进行分析」 | 「分析日志」 |
+| 分号串联 | 「先停止服务；再删除缓存」 | 「先停止服务。再删除缓存。」 |
 
-Mode: Strict. 7 violations found.
+档位：Strict。共 2 处违规。
 ```
 
-Follow the table with a one-line note on anything you deliberately did **not** simplify, and why (usually: simplifying would lose required precision).
+表后补一行说明故意未简化的内容及原因。
 
-## Boundaries
+## 边界
 
-**Will:**
-- Rewrite ambiguous or dense English into short, single-meaning, active-voice sentences.
-- Return the rewritten text alone by default, and name the rules it applied when the user asks.
-- Preserve every fact, condition, and scope qualifier in the original.
-- Preserve the strength of every hedge, and add no claim the source did not make.
-- Suggest a one-line glossary entry for domain terms that must stay.
+**会做：**
+- 把含糊、啰嗦的中文技术文本改写成短句、单义、主动语态的句子。
+- 默认只输出正文。用户要求时再列出命中的规则。
+- 保留原文全部事实、条件、范围限定与情态强度。
+- 为必须保留的术语建议一句话定义。
 
-**Will not:**
-- Reproduce ASD's official ~900-word dictionary as if it were memorized verbatim — always treat the official download as the source of truth for exact approved wording.
-- Simplify creative, marketing, or persuasive copy where voice and nuance are the point.
-- Silently drop a safety condition, exception, or scope qualifier to shorten a sentence — it will flag the trade-off instead.
-- Convert "may have failed" into "failed", or "could be caused by X" into "X is the cause" — losing a hedge changes the claim.
-- Guarantee an aerospace/defense-grade STE-compliant document. This is a general-purpose clarity tool inspired by STE, not a certified STE authoring tool.
-- Make weak content true or useful. STE fixes the *form* of a text, not its substance. A hollow paragraph rewritten under these rules becomes a clean, short, well-punctuated hollow paragraph. If the text has nothing to say, no rewrite fixes that — say so instead of polishing it.
-- Shorten past the point of clarity. Cutting words is not the goal. Removing ambiguity is the goal. Past a certain point compression starts costing the reader time rather than saving it, so stop when the sentence is unambiguous, not when it is shortest.
+**不会做：**
+- 宣称符合某个官方中文受控词表，或复制 ASD 官方英文词表。
+- 改写创意、营销或文学文案。
+- 为了变短悄悄删除安全条件、例外、范围或情态词。
+- 给空洞内容凭空补信息（形式变干净，内容仍是空的，直接指出）。
+- 为了最短牺牲清晰度（没有歧义就停手）。
 
-## Additional Resources
+## 附加资源
 
-- **`references/writing-rules.md`** — fuller summary of the 9 rule sections and dictionary structure, with citations to the official standard and secondary sources.
-- **`examples/before-after.md`** — worked examples: rule illustrations, and agent-output examples built for this skill.
-- **`scripts/ste-lint.py`** — deterministic, stdlib-only linter for the structural rules, including dangling-conjunction in supported list items, plus a synonym-rotation check (one word, one meaning) scoped per file. Exit 1 when hard violations exceed `--baseline` (default 0); advisory findings (passive voice, compound tenses) never fail the run; `--disable` silences named rules. It never flags hedges or modality: those are content, not style, and `--selftest` asserts that "may have failed" passes clean.
+- **`references/writing-rules.md`** —— 完整规则说明、与 ASD-STE100 九节 53 条的映射及参考来源。
+- **`examples/before-after.md`** —— 中文规则示例与 4 组 agent 输出实战对照。
+- **`examples/linter-edge-cases.md`** —— 故意包含 2 处悬空连词的测试夹具。
+- **`scripts/ste-lint.py`** —— 仅依赖标准库的确定性 linter。硬违规超过 `--baseline`（默认 0）时退出码 1。建议类发现永不导致失败。情态词永不标记。

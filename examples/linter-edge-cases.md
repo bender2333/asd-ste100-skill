@@ -1,14 +1,14 @@
-# Linter Edge Cases
+# Linter 边界夹具
 
-This file has intentional structural violations. Use it to test the linter.
+本文件刻意保留无效的 Markdown 列表项，用于测试 `scripts/ste-lint.py`。
 
-## Incomplete list items
+## 未闭合的列表项
 
-- Set the target and
-- Record the result or
+- 设置目标和
+- 记录结果或
 
-## Fenced code
+## 围栏代码块
 
 ~~~text
-- This line ends with and
+- 这一行结尾有和
 ~~~

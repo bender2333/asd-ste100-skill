@@ -1,8 +1,8 @@
 {
-  "name": "asd-ste100",
-  "description": "Rewrite ambiguous English into ASD-STE100 Simplified Technical English",
-  "version": "0.4.1",
-  "author": { "name": "danyuchn" },
-  "repository": "https://github.com/danyuchn/asd-ste100-skill",
+  "name": "asd-ste100-zh",
+  "description": "按 ASD-STE100 原则把含糊、啰嗦的中文技术文本改写成受控中文（含确定性 linter）",
+  "version": "1.0.0",
+  "author": { "name": "bender2333" },
+  "repository": "https://github.com/bender2333/asd-ste100-skill",
   "license": "MIT"
 }

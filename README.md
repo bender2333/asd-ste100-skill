@@ -1,116 +1,108 @@
-# ASD-STE100 Skill — Simplified Technical English for Agent Output
+# ASD-STE100-ZH —— 受控中文技术写作技能
 
-A Claude Code skill that rewrites dense, ambiguous English into [ASD-STE100 Simplified Technical English](https://www.asd-ste100.org/) (STE) — the controlled-language standard the aerospace and defense industry built so aircraft maintenance instructions cannot be misread.
+本仓库是 [danyuchn/asd-ste100-skill](https://github.com/danyuchn/asd-ste100-skill) 的纯中文改造版。它按 ASD-STE100（Simplified Technical English）的「消除歧义」原则改写含糊、啰嗦的中文技术文本。
 
-This skill repurposes that same discipline for a different reader: an **AI agent** parsing another agent's output, a tool description, an error message, or an inter-agent instruction, with no human in the loop to resolve ambiguity.
+目标读者是**没有追问机会的下游**：另一个 AI agent、翻译管线、非母语读者，或半年后的你。
 
-## Why STE, and Why for Agents
+## 为什么做中文版，以及改了什么
 
-STE exists because a misread instruction on an aircraft can kill people, and the intended readers were often not native English speakers with no author to call for clarification. The standard's fix: one meaning per word, active voice, simple tenses, one instruction per sentence, short sentences, no dropped words.
+ASD-STE100 只定义了英文标准，不存在官方中文受控词表。英文常栽在多义词与从句结构，中文常栽在虚动词名词化、套话、同义轮换和长句串联。
 
-An LLM agent parsing another agent's output is in a strikingly similar position — no back-channel, no way to ask "did you mean X or Y?" The same rules that keep a mechanic from misreading a torque spec keep a downstream agent from misreading a tool description or an inter-agent message.
+本仓库采用「保留解析引擎、重写规则层」路线：
 
-## Before / After
+- 保留 `scripts/ste-lint.py` 的 CommonMark/GFM 解析与遮蔽引擎（代码块、跨行行内代码、HTML 块、链接、表格、引用块、YAML frontmatter）。
+- 将规则层按中文失败模式重写，默认句长上限设为 **40 字/词**（说明句），指令/程序句支持 **`--max-chars 25`**。
+- 明确把词汇规则作为**方向性建议**，不复制 ASD 官方约 900 词英文词表。
 
-| Before | After |
+## 前后对照
+
+| 改写前 | 改写后 |
 |---|---|
-| "This tool will attempt to synchronize state across the various backends that have been configured, and if a conflict is detected it may resolve it automatically depending on the strategy that has been set, or otherwise it will surface the conflict for manual review." | "The tool tries to synchronize state across the configured backends. If it finds a conflict, it reads the configured strategy. If the strategy allows automatic resolution, the tool may resolve the conflict without a user. If the tool does not resolve the conflict, it reports the conflict for manual review." |
-| "An error may have occurred while processing your request due to a possible mismatch in the expected data format, which could be caused by an outdated client version." | "Your request may have failed. The cause may be a data format that does not match what the server expects. An outdated client can cause this mismatch. Check your client version." |
+| 「本工具将会尝试对已经配置好的各个后端进行状态同步，如果检测到冲突，则会根据所设置的策略对其进行处理；否则将把冲突提交人工复核。」 | 「本工具尝试同步已配置后端的状态。若发现冲突，本工具读取已配置的策略。策略允许自动处理时，本工具可不经人工处理冲突。若未自动处理冲突，本工具将冲突提交人工复核。」 |
+| 「在处理您的请求时可能发生了错误，原因可能是预期的数据格式存在某种不匹配，这可能是由客户端版本过旧所导致的。」 | 「请求可能已失败。原因可能是数据格式与服务端预期不一致。客户端版本过旧可能导致此问题。请检查客户端版本。」 |
 
-More examples, including illustrations of the official STE rules themselves, in [`examples/before-after.md`](examples/before-after.md).
+更多示例（规则说明与 4 组 agent 输出实战）见 [`examples/before-after.md`](examples/before-after.md)。
 
-## What This Skill Does
+## 安装
 
-1. Picks a mode. **Strict** covers procedures, error messages, and tool descriptions. **STE-flavored** covers READMEs, PR descriptions, and explanatory prose. STE-flavored keeps the sentence discipline but not the fixed-vocabulary lockdown.
-2. Reads the input English text for meaning.
-3. Flags every rule violation sentence-by-sentence: ambiguous word choice, present-perfect/complex tense, passive voice with an unclear actor, multi-instruction sentences, oversized noun clusters, dropped words, sentences over length, phrasal verbs, nominalized actions, semicolons, hedge stacks, and marketing adjectives.
-4. Rewrites each flagged sentence — without dropping any fact, condition, or scope qualifier from the original. If a shorter phrasing would lose required precision, it keeps the longer phrasing and flags the trade-off instead of silently simplifying.
-5. Outputs the rewritten text on its own — no preamble, no mode announcement, no change summary — plus a one-line `Kept as-is:` note when it deliberately left something unsimplified.
-
-Ask for the reasoning ("show the diff", "which rules did it break") and it outputs a before/after table naming each rule instead.
-
-The structural rules it checks are mechanical — you can point at the word or punctuation mark that breaks each one. The rules that depend on ASD's dictionary are flagged as advisory rather than enforced, and the rules that need taste are left to you.
-
-The linter checks structural patterns only. It does not compare an original text with a rewrite, verify that requirement strength stayed the same, or prove that the rewrite preserved meaning. A zero-violation result means that the configured structural checks found no problems.
-
-The deterministic linter checks semicolons, a short list of soft phrasal verbs (spin up, reach out, dive into, kick off, circle back, touch base), nominalizations, marketing adjectives, passive voice, present-perfect forms (including irregular participles such as "has run"), long sentences, synonym rotation, and dangling conjunctions in supported list items. It does not check noun-cluster length (that needs part-of-speech tagging) and it does not know phrasal verbs outside its list, so "take off the panel" passes. It never flags hedges or modality.
-
-For the sentence-length check, a word is a whitespace-separated token with at least one letter or digit. Inline code in single backticks, list markers, blockquote markers, and bare punctuation such as a spaced em dash are not words.
-
-The repo's own prose does not lint clean: the rule tables quote the patterns they forbid, and some sentences run long. Lint it with `python scripts/ste-lint.py --baseline 36 SKILL.md` and read the findings as examples, not defects.
-
-The dangling-conjunction rule checks list markers at the start of a line with zero to three leading spaces and ASCII spaces after the marker. It supports unordered markers `-`, `*`, and `+`, and ordered numeric markers that end in `.` or `)`, such as `1.` or `1)`. It checks indented continuation lines up to the final meaningful line. It does not parse list syntax inside blockquotes, lazy continuation, or full nested-list semantics. A standalone line with four or more leading spaces is not treated as a list marker. Within an active list item, indentation at the computed content column is treated as continuation text. Fence detection follows CommonMark for blockquotes and for the fence itself. A fence opens on three or more backticks or tildes, also inside a blockquote. It closes on a run of the same character that is at least as long and has only spaces or tabs after it. A fence in a blockquote closes when the quote ends. In an HTML block, a `>` line is text and opens no fence. An HTML block starts on a block tag such as `<div>`, or on one complete tag alone on its line that does not continue a paragraph. Inline HTML such as `<span>` in a line of text starts no HTML block. In the main pass, no fence opens in an HTML block, at any quote depth. An HTML block can also sit in a blockquote, and it ends when its quote ends. The dangling-conjunction pass also tracks HTML blocks, in a list item and on the line of a list marker too. In an HTML block, no fence opens. A line with less indent than the item ends the item and the HTML block in it. On GitHub, a `<pre>` block holds code, and a comment or a `<?`, `<!X` or CDATA block holds hidden text. If such a block spans several lines, its lines before the last line are no item text, and no list item starts there. An open comment in a list item hides the text up to `-->`, also over the next items, and the text after `-->` joins the item. GitHub does the same. Outside list items, no list item starts in any HTML block. In a list item, the text of another HTML block, such as a `<div>` block, is item text with its tags. GitHub also shows the text of a `<script>`, `<style>` or `<textarea>` block, because it escapes these tags. A list marker there starts an item, and the block goes on in that item, so a fence line in it is still text. This pass does not track an HTML block in a blockquote. The main pass accepts a fence at any indent. It also accepts a closing fence up to three columns deeper than the opening fence, also at the top level. The main pass detects a fence on the line of a list marker. The marker has at most three leading spaces, and a space or a tab follows it. The closing line closes that fence. The main pass then reads the text after the fence. The dangling-conjunction pass detects such a fence, also after a tab. It also detects a fence in an empty item. Such a fence ends when the item ends. After a fence on a marker line, later fences in list items also end when their items end. Before that, a fence in a list item can go on after the item ends.
-
-The intentionally invalid examples/linter-edge-cases.md file demonstrates incomplete Markdown list items. Run python scripts/ste-lint.py examples/linter-edge-cases.md to confirm that the linter reports the two expected findings. The file is a test fixture and should not be used as compliant STE prose.
-
-It does **not** reproduce ASD's official ~900-word approved dictionary. The standard is free to obtain but not free to redistribute: Issue 9 permits reproduction only with ASD's written authority, or by eight listed categories of organisation that this project does not belong to. This skill applies the underlying *principle* (plainest available word, used the same way every time) rather than checking against a fixed word list. For certified STE-compliant documentation, use the real standard.
-
-Full rule summary and citations: [`references/writing-rules.md`](references/writing-rules.md).
-
-## Installation
-
-### Quick Install (npx skills)
-
-The fastest way to install this skill is the [skills CLI](https://skills.sh/) — no clone, no path setup. Run it from your project root:
+### 通过 skills CLI 安装
 
 ```bash
-npx skills add danyuchn/asd-ste100-skill
+npx skills add bender2333/asd-ste100-skill
 ```
 
-This pulls the skill from the GitHub repo and installs it for the current project. The CLI sends anonymous install telemetry (skill name and timestamp, no personal or device information) to help rank skills on the skills.sh leaderboard. Set `DISABLE_TELEMETRY=1` to opt out.
-
-Update later with `npx skills update`.
-
-### Clone
+### 克隆到 Claude Code 技能目录
 
 ```bash
-git clone https://github.com/danyuchn/asd-ste100-skill ~/.claude/skills/asd-ste100
+git clone https://github.com/bender2333/asd-ste100-skill ~/.claude/skills/asd-ste100-zh
 ```
 
-This clones the repo into `~/.claude/skills/`, making the skill available in every Claude Code project. Best for contributors and anyone who wants a live checkout that updates with `git pull`.
+## 用法
 
-## Usage
-
-Trigger with a request to simplify or clarify English text:
-
-```
-Disambiguate this tool description
-Rewrite this error message so an agent can't misparse it
-Apply ASD-STE100 to this instruction
+```text
+把这段工具描述改写清楚
+按受控中文改写这条报错，防止 agent 误读
+给这段 agent 间指令消歧义
 ```
 
-Or paste text and ask Claude to "disambiguate this" / "apply STE100 to this" / "reduce ambiguity in this output."
+默认只返回改写后的正文。需要查看命中的规则时，加一句「给我看 diff」或「违反了哪些规则」。技能会输出「违反的规则 / 原文 / 改写后」表格。
 
-You get the rewritten text back and nothing else. To see which rules were applied, add "show the diff" or "explain the changes" to the request.
+## 工作方式
 
-## Scope
+1. 选档：**Strict（严格）** 用于程序步骤、报错、工具描述与安全文本（指令句 ≤ 25 字）。**中文-顺（STE-flavored）** 用于 README、PR 描述与说明文字（说明句 ≤ 40 字，词汇规则只提示不锁死）。
+2. 通读原文，确认必须保留的事实、条件、范围与情态强度。
+3. 逐句检查规则表与 6 类高频问题，必要时用 `scripts/ste-lint.py` 做机械首查。
+4. 改写违规句，保留全部原意与情态。缩短会丢精度时保留原写法，并在正文后附一行 `保留原样：` 说明原因。
 
-Built for: agent-to-agent messages, tool/function descriptions, error messages, system prompts, inter-agent instructions — any English text a machine or non-native reader has to parse without a human to ask.
+## 确定性 Linter
 
-Not built for: creative writing, marketing copy, or anything where voice and nuance are the point — STE is deliberately flat and literal by design.
+仅依赖 Python 标准库（Python 3.8+）：
 
-One limit worth stating up front: this fixes the form of a text, not its substance. A paragraph with nothing to say comes out short, clean, and still empty.
+```bash
+python scripts/ste-lint.py 文件.md                 # 默认上限 40 字/词
+python scripts/ste-lint.py --max-chars 25 文件.md  # 指令/程序句用 25 字/词上限
+python scripts/ste-lint.py --baseline 28 SKILL.md  # 存量文档基线模式
+python scripts/ste-lint.py --disable vague-word,synonym-rotation 文件.md
+python scripts/ste-lint.py --json 文件.md          # 输出 JSON（含 units、max_chars）
+python scripts/ste-lint.py --list-rules            # 查看全部 12 条规则与级别
+python scripts/ste-lint.py --selftest              # 运行内置自检
+```
 
-## Other Languages
+### 规则一览
 
-- **German:** [paulschell/asd-ste100-german-skill](https://github.com/paulschell/asd-ste100-german-skill) adapts this skill for German technical text. It includes a German linter. ASD-STE100 defines English only, so the German rules are an adaptation, not an official standard.
-- **Hebrew:** [g4lb/asd-ste100-hebrew-skill](https://github.com/g4lb/asd-ste100-hebrew-skill) is a Hebrew port of this skill. It includes a Hebrew linter. ASD-STE100 defines English only, so the Hebrew rules are an adaptation, not an official standard.
-- **Indonesian:** [jshsinaga/asd-ste100-indonesian-skill](https://github.com/jshsinaga/asd-ste100-indonesian-skill) adapts this skill for Indonesian technical text. Its Indonesian rules are an adaptation, not an official ASD-STE100 standard.
-- **Russian:** [erwinete/asd-ste100-ru](https://github.com/erwinete/asd-ste100-ru) adapts this skill for Russian technical text. It includes a Russian linter. ASD-STE100 defines English only, so the Russian rules are an adaptation, not an official standard.
-- **Vietnamese:** [anvyxhq/asd-ste100-multilingual](https://github.com/anvyxhq/asd-ste100-multilingual) adapts this skill for Vietnamese technical text and adds a framework for more languages. It includes Vietnamese rules in the linter. ASD-STE100 defines English only, so the Vietnamese rules are an adaptation, not an official standard.
+| 规则 ID | 级别 | 检查内容 |
+|---|---|---|
+| `semicolon` | 硬违规 | 全角 `；` 与半角 `;`（ASD-STE100 Rule 8.1） |
+| `nominalization` | 硬违规 | 虚动词名词化（进行/作出/做出/加以/予以/给予/开展 + 动作名词） |
+| `marketing-adjective` | 硬违规 | 营销形容词（无缝、强大、赋能、闭环、极致等） |
+| `empty-phrase` | 硬违规 | 套话（需要注意的是、值得一提的是、在一定程度上等） |
+| `long-sentence` | 硬违规 | 超出 `--max-chars`（默认 40，汉字按单字计，英文/数字词按词计） |
+| `synonym-rotation` | 硬违规 | 同文档混用可互换的同义词（含前后缀屏蔽，不合并错误/异常/报错/故障） |
+| `dangling-conjunction` | 硬违规 | 列表项末尾悬空连词（中文连词及英文 `and`/`or`，豁免总和、波及等） |
+| `passive-voice` | 建议 | 可能的被动语态（`被……`，排除被动/被窝/被子/被告/被褥） |
+| `compound-aspect` | 建议 | 复合体貌（`已经……了/过`、`正在……中/着`） |
+| `vague-word` | 建议 | 含糊词（相关、有关、若干、一些、适当等） |
+| `halfwidth-punct` | 建议 | 中文字符之间混用半角 `, : ! ?`（`;` 仅由 `semicolon` 报告，不重复计数） |
+| `dash-join` | 建议 | 破折号串联（`——`） |
 
-## Related Tools
+**永不标记情态词**（可能、也许、大概、有时、倾向于）：置信度属于内容，不是文风。
 
-- [meiluosi/rewrite-fidelity-skill](https://github.com/meiluosi/rewrite-fidelity-skill) compares the original text with the rewrite. It flags changes in meaning and modality. It uses pattern matching, so check each flag yourself.
+### 内置夹具与仓库文档检查
 
-## Sources
+- `examples/linter-edge-cases.md` 刻意包含 2 处悬空连词。运行 `python scripts/ste-lint.py examples/linter-edge-cases.md` 应报出 2 处 `dangling-conjunction` 并忽略围栏代码内的条目。
+- `SKILL.md` 的规则表和清单引用了禁用写法，本身不会零违规。运行 `python scripts/ste-lint.py --baseline 28 SKILL.md` 可验证其当前硬违规基线。
 
-- [ASD-STE100 official site](https://www.asd-ste100.org/)
-- [ASD-STE100 — About STE](https://www.asd-ste100.org/about_STE.html)
-- [ASD Europe — Simplified Technical English](https://www.asd-europe.org/standards-specifications/simplified-technical-english/)
-- [Simplified Technical English — Wikipedia](https://en.wikipedia.org/wiki/Simplified_Technical_English)
-- [TechScribe — ASD-STE100 Simplified Technical English](https://www.techscribe.co.uk/techw/asd-simplified-technical-english.htm)
+## 局限与边界
 
-## License
+- Linter 只做机械结构检查。它不对比原文与改写，不判断情态强度是否变化，也不证明语义完全保留。
+- 不检查名词短语层数（避免无词性标注带来的高误报）。
+- 本技能只改善表达形式，不改善内容质量。空话改写后仍是短的空话。
+- 不用于创意、营销、文学文案，也不作为航空/国防认证工具。
 
-MIT — see [LICENSE](LICENSE).
+## 参考与许可
+
+- 规则分类与解析引擎上游：[danyuchn/asd-ste100-skill](https://github.com/danyuchn/asd-ste100-skill)（MIT）
+- [ASD-STE100 官方网站](https://www.asd-ste100.org/)（[下载申请页](https://www.asd-ste100.org/STE_downloads.html)）
+- 规则映射详解见 [`references/writing-rules.md`](references/writing-rules.md)
+
+MIT License，保留上游版权声明，见 [LICENSE](LICENSE)。

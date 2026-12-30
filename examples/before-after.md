@@ -1,94 +1,85 @@
-# Before / After Examples
+# 前后对照示例
 
-## Part 1 — Rule illustrations
+## 第一部分 —— 规则说明
 
-These illustrate real ASD-STE100 rules, drawn from public secondary sources (see `references/writing-rules.md`). They are paraphrased illustrations of the rule, not quotes from the standard itself.
+下列示例展示 ASD-STE100 规则原则在中文中的对应写法。示例为自拟说明，并非官方标准原文引述。
 
-| Rule | Before | After | Why |
+| 规则 | 改写前 | 改写后 | 原因 |
 |---|---|---|---|
-| One meaning per word | "Verify the system." / "Check the connections." / "Confirm receipt." | "Make sure the system is correct." / "Make sure the connections are correct." / "Make sure that the receipt arrived." | Three near-synonyms force the reader to guess whether they mean the same action. |
-| One part of speech per word | "Oil the valve." | "Apply oil to the valve." | If "oil" is approved only as a noun, using it as a verb breaks the one-word-one-role guarantee. |
-| Precise verb meaning | "Follow the safety instructions." | "Obey the safety instructions." | "Follow" can mean "come after" or "obey" — STE picks the unambiguous one. |
-| Simple tense only | "We have received the technical reports from HQ." | "We received the technical reports from HQ." | Present perfect adds a second parse ("received, and still relevant now?") that simple past avoids. |
-| Verb, not noun | "Perform an inspection of the filter." | "Inspect the filter." | The noun form hides the action and adds a filler verb that carries no meaning. |
-| No phrasal verbs | "Take off the access panel." | "Remove the access panel." | "Take off" also means "depart" and "deduct" — the two words together do not predict the meaning. |
+| 一词一义 | 「校验系统。」「检查连接。」「核对回执。」 | 「检查系统。」「检查连接。」「检查回执。」 | 同一个动作混用三个近义词，读者无法确认是否指同一操作。 |
+| 动词优先 / 去名词化 | 「对过滤器进行分析。」 | 「分析过滤器。」 | 「进行 + 动作名词」拉长句子，并隐藏真正动作。 |
+| 去套话 | 「需要注意的是，任务已经失败。」 | 「任务已失败。」 | 套话删掉后不损失信息。 |
+| 去营销形容词 | 「这个强大的缓存层可以无缝接入。」 | 「缓存层通过 HTTP 代理接入。」 | 营销词宣称质量而不提供可核对事实。 |
+| 不用分号 | 「先停止服务；再删除缓存。」 | 「先停止服务。再删除缓存。」 | 分号串联多个动作，拆成独立句更清晰。 |
+| 简单体貌 | 「我们已经收到了总部发来的报告。」 | 「我们收到总部发来的报告。」 | 无当前相关性时去掉复合体貌，避免多余解析分支。 |
+| 主动语态 | 「临时文件被脚本删除。」 | 「脚本删除临时文件。」 | 施事明确时用主动语态。 |
+| 保留情态 | 原文：「请求可能已失败。」→ 错误改写：「请求失败。」 | 「请求可能已失败。」 | 丢掉「可能」会改变结论的置信度。 |
 
-## Part 2 — Applied to Agent Output
+## 第二部分 —— Agent 输出实战
 
-These are original examples built for this skill's actual use case: rewriting AI agent output so another agent, a translation layer, or a non-native reader can parse it without ambiguity. They are illustrations, not quotes from any real system.
+以下为本技能真实适用场景：改写 AI agent 输出、工具描述与报错，防止下游误读。字数按汉字数加英文或数字词数统计，标点不计。
 
-Word counts below are whitespace-separated tokens (`text.split()`), punctuation not counted separately. A different tokenizer will produce a different number.
+### 示例 A —— 工具描述
 
-### Example A — Tool description
+**改写前：**
+> 本工具将会尝试对已经配置好的各个后端进行状态同步，如果检测到冲突，则会根据所设置的策略对其进行处理；否则将把冲突提交人工复核。
 
-**Before:**
-> This tool will attempt to synchronize state across the various backends that have been configured, and if a conflict is detected it may resolve it automatically depending on the strategy that has been set, or otherwise it will surface the conflict for manual review.
+**命中的问题：**
+- 一句话串联同步、读策略、处理与回退多个动作。
+- 分号串联分支，复合体貌（「已经……了」）冗余，虚动词（「进行状态同步」）。
+- 59 字，超过说明句 40 字上限。
 
-**Violations flagged:**
-- Two instructions in one sentence (sync + resolve/surface).
-- Present perfect in the relative clauses ("have been configured", "has been set").
-- 44 words, far over the 25-word descriptive cap.
+注意**未标记**的部分：「尝试」「可能」属于情态与动作语义，原文不承诺同步必然成功，改写也不能承诺。
 
-Note what is *not* flagged: "will attempt to" and "may resolve". Those are hedges, not violations. The tool is not promised to succeed, and the rewrite must not promise it either.
+**改写后：**
+> 本工具尝试同步已配置后端的状态。若发现冲突，本工具读取已配置的策略。策略允许自动处理时，本工具可不经人工处理冲突。若未自动处理冲突，本工具将冲突提交人工复核。
 
-**After:**
-> The tool tries to synchronize state across the configured backends. If it finds a conflict, it reads the configured strategy. If the strategy allows automatic resolution, the tool may resolve the conflict without a user. If the tool does not resolve the conflict, it reports the conflict for manual review.
+末句的分支条件是「未自动处理冲突」，不是「策略不允许」。这保留了原文「否则」的含义：策略允许但自动处理仍未发生时，也要走人工复核。
 
-The last sentence branches on whether the conflict was resolved, not on what the strategy allows. That is what "or otherwise" meant in the original: the fallback covers a permitted resolution that still did not happen.
+### 示例 B —— 报错信息
 
-### Example B — Error message
+**改写前：**
+> 在处理您的请求时可能发生了错误，原因可能是预期的数据格式存在某种不匹配，这可能是由客户端版本过旧所导致的。
 
-**Before:**
-> An error may have occurred while processing your request due to a possible mismatch in the expected data format, which could be caused by an outdated client version.
+**命中的问题：**
+- 一句塞进三项事实（可能出错、格式不匹配、客户端过旧）。
+- 50 字，超过说明句 40 字上限。
 
-**Violations flagged:**
-- One sentence carrying three separate claims (an error occurred, a format mismatch, a client version).
-- 28 words, over the descriptive cap.
+未标记的部分：三个「可能」准确表达系统在未知根因时的不确定性，全部必须保留。
 
-Not flagged: "may have occurred" and "could be caused by". The message is written by a system that does not know what went wrong. Both hedges are accurate reporting of that ignorance.
+**改写后：**
+> 请求可能已失败。原因可能是数据格式与服务端预期不一致。客户端版本过旧可能导致此问题。请检查客户端版本。
 
-**After:**
-> Your request may have failed. The cause may be a data format that does not match what the server expects. An outdated client can cause this mismatch. Check your client version.
+**这个例子说明为何保留情态高于缩短句长。** 不能把「请求可能已失败」改成「请求失败」，也不能把「可能导致」改成「最常见原因」。前一种改动凭空升级了确定性，后一种改动凭空添加了原文没有的频率判断。
 
-**This example is the reason the modality rule exists.** An earlier version of this file rewrote the first sentence as "The request failed", and the third as "an outdated client **is the most common cause**". Both read better. Both are wrong: the first asserts a failure the system only suspects, and the second invents a frequency claim that appears nowhere in the input. A rewrite that supplies a cause, a frequency, or a mechanism has stopped being a rewrite.
+「可能已失败」保留了状态体貌「已」，因为当前相关性与不确定性同时存在。**体貌规则与情态规则冲突时，情态优先。**
 
-Note also that "may have failed" keeps a compound verb form that the simple-tense rule would otherwise remove. **When the tense rule and the modality rule conflict, modality wins** — dropping the auxiliary here would delete the uncertainty along with the tense.
+### 示例 C —— Agent 间指令
 
-### Example C — Inter-agent instruction
+**改写前：**
+> 一旦上游任务已经完成，并且假设没有抛出任何错误，下游 agent 应当继续消费输出产物，不过需要注意的是，超时情况下有时会生成部分产物。
 
-**Before:**
-> Once the upstream job has completed and assuming no errors were raised, the downstream agent should proceed to consume the output artifact, though it is worth noting that partial artifacts are sometimes produced under timeout conditions.
+**命中的问题：**
+- 包含套话（「需要注意的是」）、复合体貌（「已经完成」）与多层从句叠加。
+- 一句混入完成条件、下一步动作与边界警告。
+- 57 字，超过指令句 25 字上限。
 
-**Violations flagged:**
-- Present perfect ("has completed") and subordinate-clause stacking ("assuming...", "though it is worth noting...").
-- One sentence, three separate facts (completion condition, next action, edge-case warning).
-- 36 words, over the 20-word instruction cap.
+**改写后：**
+> 等待上游任务完成且无错误。然后读取输出产物。警告：超时有时会生成部分产物。
 
-**After:**
-> Wait for the upstream job to finish with no errors. Then read the output artifact. Warning: a timeout can produce a partial artifact. Check that the artifact is complete before you use it.
+此处保留原意，不凭空补步。原文未要求检查完整性时，不要擅自新增指令。需要补充建议时，请在正文外单独说明。
 
-Two deliberate calls worth stating rather than hiding:
-- "should proceed to consume" became the imperative "read". STE permits this for instructions, where a recommendation addressed to the executing agent is a command. Do not make the same move in descriptive text.
-- The final sentence is **new**. The original warned about partial artifacts without saying what to do about it. Adding the check makes the warning actionable, but it is added content, so it is called out here rather than passed off as a rewrite. If the source's silence was deliberate, drop the sentence.
+### 示例 D —— README 说明（中文-顺模式）
 
-### Example D — README prose (STE-flavored mode)
+**改写前：**
+> 我们的缓存层旨在无缝融入你现有的技术栈，几乎零摩擦且无供应商锁定；它赋能开发者利用语义相似度大幅减少长期困扰 LLM 工作负载的缓存未命中问题。
 
-**Before:**
-> Our caching layer is designed to slot seamlessly into your existing stack with minimal friction and no vendor lock-in; it leverages semantic similarity to dramatically reduce the cache misses that traditionally plague LLM workloads.
+**命中的问题：**
+- 营销形容词与无测量宣称（「无缝」「几乎零摩擦」「赋能」「大幅」）。
+- 分号串联两项独立说明。
+- 65 字，超过说明句 40 字上限。
 
-**Violations flagged:**
-- Marketing adjectives and claims without measurement ("seamlessly", "minimal friction", "dramatically").
-- Semicolon joining two separate ideas.
-- Nominalization and soft phrasing ("is designed to slot into", "leverages").
-- 34 words, over the 25-word descriptive cap.
+**改写后：**
+> 我们设计该缓存层以融入现有技术栈，不绑定供应商。它使用语义相似度减少缓存未命中，针对 LLM 工作负载中的常见问题。
 
-**After:**
-> We designed our cache layer to fit into your current stack without vendor lock-in. It uses semantic similarity to reduce cache misses, a long-standing problem for LLM workloads.
-
-Flavored mode did not force one fixed term per concept. It still cut the marketing adjectives, the semicolon, and the length. It kept "designed to", because the input states a design goal, not a result.
-
-An earlier version of this file added two facts. It said that a normal cache matches requests by exact text. It also said that this cache stores no data outside your stack. The input states neither fact. A rewrite that adds a fact is no longer a rewrite.
-
-## How to Read These Examples
-
-Part 1 shows the actual rules this skill is built on. Part 2 shows the transfer: the same discipline — one meaning per word, active voice, simple tense, one instruction per sentence, explicit conditions instead of buried subordinate clauses — makes machine-to-machine and cross-language text safer to parse, not just aircraft manuals.
+中文-顺模式不锁死全文近义词表，但仍删除营销形容词、分号并控制句长。「设计该缓存层以」保留了原文「旨在」表达的设计目标，没有将其改写为已验证结果。

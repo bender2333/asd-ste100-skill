@@ -1,20 +1,21 @@
 #!/usr/bin/env python3
-"""Deterministic linter for the structural STE rules in SKILL.md.
+"""受控中文确定性 linter —— 保留 CommonMark/GFM 解析引擎，规则层按中文失败模式重写。
 
-Checks only rules verifiable without ASD's dictionary. Deliberately never
-flags hedges or modality (may/might/could): the skill treats confidence as
-content, and a linter that pressures hedges out would rewrite claims.
+仅检查不依赖官方受控词表的机械规则。永不标记情态词（可能、也许、大概、有时、
+倾向于）：置信度是内容，压掉情态会改变原意。
 
-Usage:
+用法：
     ste-lint.py FILE [FILE ...]
-    echo "text" | ste-lint.py [--json]
-    ste-lint.py --baseline 5 FILE      # pass unless hard violations exceed 5
-    ste-lint.py --disable passive-voice,present-perfect FILE
-    ste-lint.py --selftest
+    echo "文本" | ste-lint.py [--json]
+    ste-lint.py --max-chars 25 FILE    # 程序/指令句用 25 字上限（默认 40）
+    ste-lint.py --baseline 5 FILE      # 存量文档：容忍 5 处硬违规
+    ste-lint.py --disable passive-voice,vague-word FILE
+    ste-lint.py --list-rules           # 列出全部规则
+    ste-lint.py --selftest             # 运行内置自检
 
-Exit 1 when hard ("advisory-free") violations exceed the baseline (default 0).
-Advisory findings (passive voice, compound tenses) never fail the run.
-Exit 2 on a usage error (unknown flag, bad value, unknown rule, unreadable file).
+硬违规（"advisory-free"）超过 --baseline（默认 0）时退出码 1。
+建议类发现（"advisory"）只报告，永不导致失败。
+用法错误（未知参数、非法值、未知规则、文件不可读）退出码 2。
 """
 import argparse
 import bisect
@@ -29,62 +30,87 @@ import sys
 import tempfile
 import unicodedata
 
-# ponytail: regex heuristics, not a parser. No noun-cluster rule — needs POS
-# tagging to avoid constant false positives; add spaCy-backed rule if ever needed.
-# No ellipsis rule by owner's choice: technical writing sometimes earns one.
-# Irregular past participles used by the present-perfect heuristic.
-IRREGULAR_PARTICIPLES = "given|taken|made|done|found|seen|known|shown|written|built|sent|set|run|read|kept|held|left|put|cut|hit|let|shut|split|spread|begun|become|come|gone|got|gotten|lost|met|paid|said|sold|told|thought|brought|bought|caught|taught|won|worn|torn|born|drawn|grown|thrown|flown|driven|risen|chosen|broken|spoken|frozen|hidden|ridden|forgotten|fallen|eaten|beaten|understood|stood|struck|stuck|swung|hung|led|fed|bled|fled|sped|bound|wound|dug|spun|slid|bit|lit|quit"
-
-# Preserve the original passive heuristic; perfects also include intransitive verbs.
-PASSIVE_PARTICIPLES = "given|taken|made|done|found|seen|known|shown|written|built|sent|set|run|read|kept|held|left|put"
-# Up to two words may stand between the modal and "have": "may not",
-# "might already", "could not possibly", "may very well".
-MODAL_PERFECT_PREFIX = re.compile(
-    r"\b(?:(?:may|might|could|should|would|must|can|will|shall)(?:n['’]t)?"
-    r"|cannot|can['’]t|won['’]t|shan['’]t)"
-    r"(?:\s+(?:not|already|also|ever|even|just|never|still|very|well|\w+ly)){0,2}\s+$",
-    re.I,
-)
-
+# 规则层基于正则启发式，不做词性标注。不做名词短语层数检查——误报率过高。
+# 规则 ID 保持英文 kebab-case，便于 --disable 与 JSON 输出被工具链稳定解析。
 RULES = [
     ("semicolon", "advisory-free",
-     re.compile(r";"),
-     "STE bans the semicolon (Rule 8.1). Split into separate sentences."),
-    ("phrasal-verb", "advisory-free",
-     re.compile(r"\b(spin(?:ning|s)? up|spun up|reach(?:ing|es|ed)? out|div(?:e|es|ing|ed) into|dove into|kick(?:ing|s|ed)? off|circl(?:e|es|ing|ed) back|touch(?:ing|es|ed)? base)\b", re.I),
-     "Soft phrasal verb. Use the single plain verb (start, contact, read, begin)."),
-    ("marketing-adjective", "advisory-free",
-     re.compile(r"\b(seamless(?:ly)?|robust(?:ly)?|cutting-edge|effortless(?:ly)?|blazing[- ]fast|world-class|state-of-the-art|game-chang(?:ing|er))\b", re.I),
-     "Marketing adjective. Delete, or replace with the measurement that earns the claim."),
+     re.compile(r"[；;]"),
+     "禁止使用分号（ASD-STE100 Rule 8.1）。请拆成独立句子。"),
     ("nominalization", "advisory-free",
-     re.compile(r"\b(perform|performs|performed|conduct|conducts|conducted|carry out|carries out|carried out)\s+(?:a|an|the)\s+\w+(?:tion|sion|ment|ance|ence|ysis)\b", re.I),
-     "Action frozen into a noun. Use the verb (analyze, not perform an analysis of)."),
+     re.compile(
+         r"(?:进行|作出|做出|加以|予以|给予|开展)(?:了)?(?:一[下个次些])?"
+         r"[^，。！？；、\s]{0,6}?"
+         r"(?:分析|检查|处理|优化|验证|评估|讨论|说明|调整|改造|升级|计算|统计|测试|"
+         r"梳理|比对|排查|确认|审核|复盘|治理|维护|修复|部署|设计|规划|调研|探索|实践|尝试|"
+         r"安装|配置|修改|删除|同步|校验|核对|核查|扫描|监控|记录|清理|转换|迁移|备份|恢复)"
+     ),
+     "虚动词名词化。请直接用动词（如「分析日志」，而非「对日志进行分析」）。"),
+    ("marketing-adjective", "advisory-free",
+     re.compile(
+         r"无缝|强大|赋能|闭环|极致体验|极致|丝滑|一站式|全方位|颠覆|"
+         r"领先|顶级|沉浸式|智能化|黑科技|革命性|独创|完美|极速|超强|降维打击"
+     ),
+     "营销形容词。请删掉，或替换为可测量的事实。"),
+    ("empty-phrase", "advisory-free",
+     re.compile(
+         r"需要注意的是|值得一提的是|众所周知|不难看出|不言而喻|"
+         r"在一定程度上|某种意义上|从某种角度|综上所述|显而易见|毋庸置疑|总的来说"
+     ),
+     "套话。删掉后不损失信息，请直接陈述事实。"),
     ("passive-voice", "advisory",
-     re.compile(r"\b(is|are|was|were|been|being)\s+(\w+ed|" + PASSIVE_PARTICIPLES + r")\b(?!\s+(?:to|for|by)\s+\w+ing)", re.I),
-     "Possible passive voice. Name the actor and use an active verb, unless the actor is unknown or irrelevant."),
-    ("present-perfect", "advisory",
-     # modal + perfect infinitive ("may have failed") is a protected hedge, not present perfect
-     re.compile(r"(?<!\bmay )(?<!\bmight )(?<!\bcould )(?<!\bshould )(?<!\bwould )(?<!\bmust )\b(has|have|had)\s+(?:been\s+)?(?:\w+(?:ed|en)|" + IRREGULAR_PARTICIPLES + r")\b", re.I),
-     "Compound tense. Use simple past/present unless current relevance is the point (then keep and flag)."),
+     re.compile(r"被(?![动窝子告褥])[^，。！？；、\s]{0,6}"),
+     "可能的被动语态。施事明确时请改主动语态（如「脚本删除文件」）。"),
+    ("compound-aspect", "advisory",
+     re.compile(r"(?:已经[^，。！？；]{0,10}[了过]|正在[^，。！？；]{0,8}[中着])"),
+     "复合体貌。无当前相关性或持续含义时可简化；若承载状态含义请保留并注明。"),
+    ("vague-word", "advisory",
+     re.compile(r"相关|有关|若干|一些|适当|酌情|必要时|等等|之类|大致|差不多|一定程度"),
+     "含糊词。请尽量替换为具体数量、范围、条件或名词。"),
+    ("halfwidth-punct", "advisory",
+     # 分号已由硬规则 semicolon 覆盖，此处排除 ";" 避免重复报告。
+     re.compile(
+         r"(?<=[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff])"
+         r"[,:!?]"
+         r"(?=[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff])"
+     ),
+     "中文语境混用半角标点。请改用全角标点（，：！？）。"),
+    ("dash-join", "advisory",
+     re.compile(r"——"),
+     "破折号串联。检查是否应拆成两句。"),
 ]
 
-# One word, one meaning: groups of verbs commonly rotated for the same action.
-# Only pairs where the members are genuinely interchangeable — error/fault/failure
-# are distinct concepts and stay out.
+# 一词一义：同一篇内混用可互换的同义词时报告。
+# 「错误 / 异常 / 报错 / 故障」语义不同，不合并为同义组。
 SYNONYM_GROUPS = [
-    ("check", "verify", "confirm", "validate"),
-    ("delete", "remove", "erase"),
-    ("start", "launch", "begin", "initiate"),
-    ("stop", "halt", "terminate"),
-    ("show", "display"),
-    ("use", "utilize", "employ"),
-    ("fix", "repair", "correct"),
-    ("send", "transmit"),
-    ("get", "retrieve", "fetch", "obtain"),
-    ("change", "modify", "alter"),
+    ("用户", "客户", "使用者", "终端用户"),
+    ("删除", "移除", "清除", "删掉"),
+    ("检查", "校验", "核对", "核查"),
+    ("创建", "新建", "建立"),
+    ("配置", "设置", "设定"),
+    ("显示", "展示", "呈现"),
+    ("运行", "执行"),
+    ("保存", "存储"),
+    ("修改", "更改", "变更"),
+    ("停止", "终止", "中止"),
 ]
 
-MAX_WORDS = 25  # descriptions cap; instructions cap is 20 but undetectable without context
+# 中文无空格词边界，屏蔽容易误报的复合词前后缀。
+SYNONYM_BLOCKED_SUFFIX = {
+    "用户": ("名",),
+    "客户": ("端",),
+    "检查": ("点",),
+    "创建": ("时间",),
+    "显示": ("器",),
+    "运行": ("时",),
+    "停止": ("符", "位"),
+    "终止": ("符",),
+    "存储": ("空间", "器", "池", "桶"),
+}
+SYNONYM_BLOCKED_PREFIX = {
+    "用户": ("终端",),
+}
+
+DEFAULT_MAX_CHARS = 40  # 说明句默认上限；指令/程序句用 --max-chars 25
 
 CODE_FENCE = re.compile(r"^(`{3,}|~{3,})")
 INLINE_CODE = re.compile(r"`[^`]*`")
@@ -142,7 +168,15 @@ UNICODE_SPACE = frozenset("\t\n\f\r \xa0           "
 LIST_ITEM_START = re.compile(
     r"^(?P<indent> {0,3})(?P<marker>[-*+]|[0-9]+[.)])(?P<gap> +)(?P<body>.*)$"
 )
-CONJUNCTION_END = re.compile(r"\b(?:and|or)\s*$", re.I)
+# 列表项末尾悬空连词：同时覆盖中文连词与英文 and/or，排除常见非连词尾字。
+CONJUNCTION_END = re.compile(
+    r"(?:\b(?:and|or)|"
+    r"(?:以及|并且|而且|或者)|"
+    r"(?<![总求附柔饱温调亲中共暖缓])和|"
+    r"(?<![涉普提触顾危波埃不])及|"
+    r"或)\s*$",
+    re.I,
+)
 TABLE_SEPARATOR_CELL = re.compile(r"^:?-+:?$")
 # Headings, thematic breaks, front-matter delimiters, and HTML lines stand alone.
 STANDALONE_LINE = re.compile(r"^ {0,3}(?:#|<|(?:[-*_=] *){3,}$)")
@@ -167,8 +201,11 @@ HTML_BLOCK_TAG = re.compile(
 ITEM_PREFIX = re.compile(r"[ \t]*(?:(?:[-*+]|[0-9]{1,9}[.)])[ \t]+)*")
 # Any list marker at any depth starts a new prose block.
 ANY_LIST_ITEM = re.compile(r"^\s*(?:[-*+]|[0-9]+[.)])(?:\s|$)")
-# A letter or a digit: a token without one is punctuation, not a word.
-WORD_CHAR = re.compile(r"[^\W_]")
+# 句长统计单元：汉字按单字计，连续拉丁字母/数字（可含 . ' -，不含 _ 避免粘连遮蔽占位符）按词计。
+CJK_CHAR = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
+ASCII_WORD = re.compile(r"[A-Za-z0-9]+(?:[.'-][A-Za-z0-9]+)*")
+# 中文句末标点：其后允许紧跟后引号/右括号，无需空格即可切句。
+CJK_SENTENCE_END = re.compile(r"[。！？][\"'”’」』）】\]]*")
 # A token that ends in terminal punctuation, optionally followed by closing
 # quotes, brackets, or Markdown emphasis markers ("**Lead.**").
 SENTENCE_END = re.compile(r"[.!?][\"'”’)\]*_]*$")
@@ -186,37 +223,26 @@ ABBREVIATIONS = {"vs.", "cf.", "approx.", "mr.", "mrs.", "ms.", "dr.", "fig.", "
 DOTTED_ABBREVIATION = re.compile(r"(?:[a-z]\.){2,}", re.I)
 
 
-CONSONANT_Y = re.compile(r"[^aeiou]y$")
-CONSONANT_VOWEL_CONSONANT = re.compile(r"(?:^|[^aeiou])[aeiou][^aeiouwxy]$")
-# "beginning" is mostly the noun ("from the beginning"), not the action.
-NO_DOUBLED_FORMS = {"begin"}
+def _find_synonym_member(text, member):
+    """在 text 中查找 member 的首个有效位置，跳过被前后缀屏蔽的复合词。"""
+    blocked_suffix = SYNONYM_BLOCKED_SUFFIX.get(member, ())
+    blocked_prefix = SYNONYM_BLOCKED_PREFIX.get(member, ())
+    start = 0
+    while True:
+        index = text.find(member, start)
+        if index < 0:
+            return -1
+        head = text[:index]
+        tail = text[index + len(member):]
+        if (not any(head.endswith(prefix) for prefix in blocked_prefix)
+                and not any(tail.startswith(suffix) for suffix in blocked_suffix)):
+            return index
+        start = index + len(member)
 
 
-# Built once per base word: lint() asks for each group member on each prose line.
-@functools.lru_cache(maxsize=None)
-def _word_re(base):
-    # The regular forms of the verb: "checks", "checked", "checking". A final
-    # e drops before -ing ("deleting"), a y after a consonant turns to i
-    # ("verified"), and a final consonant after one vowel can double ("stopped").
-    # The doubling pattern also allows spellings English never uses, such as
-    # "alterred", which does not matter because they do not turn up in text.
-    forms = base + r"(?:s|es|ed|d|ing)?"
-    if base.endswith("e"):
-        forms += "|" + base[:-1] + "ing"
-    elif CONSONANT_Y.search(base):
-        forms += "|" + base[:-1] + "i(?:es|ed)"
-    elif CONSONANT_VOWEL_CONSONANT.search(base) and base not in NO_DOUBLED_FORMS:
-        forms += "|" + base + base[-1] + "(?:ed|ing)"
-    return re.compile(r"\b(?:" + forms + r")\b", re.I)
-
-
-def _count_words(text):
-    """Count whitespace-separated tokens that contain a letter or a digit.
-
-    Bare punctuation is not a word: a comma left behind by a masked code
-    span, or a spaced em dash, does not make a sentence longer.
-    """
-    return sum(1 for token in text.split() if WORD_CHAR.search(token))
+def _count_units(text):
+    """统计中文字符数与英文/数字词数；忽略纯标点、空白与遮蔽占位符。"""
+    return len(CJK_CHAR.findall(text)) + len(ASCII_WORD.findall(text))
 
 
 def _mask_inline_code(text):
@@ -930,16 +956,10 @@ def _emphasis_runs(text):
 
 
 def _sentence_starts(text, view=None, emphasis=None):
-    """Return the offset of each sentence start in text.
+    """返回 text 中各句起始偏移。
 
-    A sentence ends at a word that ends in terminal punctuation, after any
-    closing quotes or brackets. Known abbreviations do not end a sentence.
-    VIEW is TEXT as _emphasis_view gives it, where the emphasis runs are read.
-    A "*" or "_" after the stop ends the sentence only when emphasis uses it,
-    as GitHub shows it. An underscore that the masking put there is no run.
-    EMPHASIS holds the end offsets of the runs that emphasis uses. When it is
-    None, the runs are read in VIEW. One pass over the words keeps the cost
-    linear in the text length.
+    中文句末标点（。！？）后无需空格即可切句；英文句末标点（.!?）沿用原逻辑，
+    结合 emphasis 与缩写表避免在强调外标记或缩写处误切。
     """
     words = list(re.finditer(r"\S+", text))
     if not words:
@@ -948,33 +968,40 @@ def _sentence_starts(text, view=None, emphasis=None):
     if emphasis is None:
         emphasis = _emphasis_runs(view)
     starts = [words[0].start()]
-    for word, next_word in zip(words, words[1:]):
-        end = SENTENCE_END.search(word.group())
+    for wi, word in enumerate(words):
+        token = word.group()
+        next_word = words[wi + 1] if wi + 1 < len(words) else None
+        ended_at_token_end = False
+        for cjk_end in CJK_SENTENCE_END.finditer(token):
+            stop_pos = word.start() + cjk_end.end()
+            if stop_pos < word.end():
+                if stop_pos > starts[-1]:
+                    starts.append(stop_pos)
+            else:
+                ended_at_token_end = True
+                if next_word is not None and next_word.start() > starts[-1]:
+                    starts.append(next_word.start())
+        if ended_at_token_end or next_word is None:
+            continue
+        end = SENTENCE_END.search(token)
         if not end:
             continue
         if not all(run.end() in emphasis
                    for run in DELIMITER_RUN.finditer(view, word.start() + end.start(), word.end())):
             continue
-        core = word.group()[:end.start() + 1].lstrip(OPENERS)
+        core = token[:end.start() + 1].lstrip(OPENERS)
         if core.lower() in ABBREVIATIONS:
             continue
         if (DOTTED_ABBREVIATION.fullmatch(core)
                 and not next_word.group().lstrip(OPENERS)[:1].isupper()):
             continue
-        starts.append(next_word.start())
+        if next_word.start() > starts[-1]:
+            starts.append(next_word.start())
     return starts
 
 
-def _long_sentence_findings(pieces, filename, emphasis=None):
-    """Flag long sentences in one prose block.
-
-    pieces is a list of (lineno, source_column, text, view, ...) tuples. TEXT is the
-    line with code spans and links masked. VIEW is the line as _emphasis_view
-    gives it, at the same length. The texts are joined with spaces, so a
-    sentence wrapped across source lines is counted once, and each finding
-    points at the line and column where it starts. EMPHASIS holds the end
-    offsets of the runs that emphasis uses in the joined views, or None.
-    """
+def _long_sentence_findings(pieces, filename, emphasis=None, max_chars=DEFAULT_MAX_CHARS):
+    """检查单个正文块中的超长句。"""
     offsets, position = [], 0
     for piece in pieces:
         offsets.append(position)
@@ -984,8 +1011,8 @@ def _long_sentence_findings(pieces, filename, emphasis=None):
     findings = []
     starts = _sentence_starts(joined, view, emphasis)
     for start, end in zip(starts, starts[1:] + [len(joined)]):
-        n = _count_words(joined[start:end])
-        if n <= MAX_WORDS:
+        n = _count_units(joined[start:end])
+        if n <= max_chars:
             continue
         index = bisect.bisect_right(offsets, start) - 1
         offset = offsets[index]
@@ -993,18 +1020,15 @@ def _long_sentence_findings(pieces, filename, emphasis=None):
         findings.append({"file": filename, "line": lineno,
                          "col": source_column + start - offset + 1,
                          "rule": "long-sentence", "level": "advisory-free",
-                         "match": f"{n} words",
-                         "message": f"Sentence has {n} words (cap {MAX_WORDS}). Split it."})
+                         "match": f"{n} 字/词",
+                         "message": f"句子共 {n} 字/词（上限 {max_chars}）。请拆成短句。"})
     return findings
 
 
 def _wrapped_findings(prose, filename):
-    """Return the RULES findings that a line break splits: "spin" at the end of a line, "up" on the next.
+    """检查跨行折断的规则命中（例如「进行\\n分析」或「需要\\n注意的是」）。
 
-    PROSE is one block as lint() collects it. check() reads each line on its own,
-    so it finds a match that stays on one line. This joins the lines of each
-    paragraph in the block with one space and keeps the matches that start and
-    end on different lines.
+    中文字符相邻折行时直接拼接，其余情况补一个空格以保留英文词边界。
     """
     findings = []
     start = 0
@@ -1016,8 +1040,9 @@ def _wrapped_findings(prose, filename):
         joined, offsets, columns = "", [], []
         for lineno, column, text, *_ in run:
             stripped = text.strip()
-            if joined:
-                joined += " "
+            if joined and stripped:
+                if not (CJK_CHAR.fullmatch(joined[-1]) and CJK_CHAR.fullmatch(stripped[0])):
+                    joined += " "
             offsets.append(len(joined))
             columns.append(column + len(text) - len(text.lstrip()))
             joined += stripped
@@ -1025,8 +1050,6 @@ def _wrapped_findings(prose, filename):
             for m in pattern.finditer(joined):
                 first = bisect.bisect_right(offsets, m.start()) - 1
                 if first == bisect.bisect_right(offsets, m.end() - 1) - 1:
-                    continue
-                if rule_id == "present-perfect" and MODAL_PERFECT_PREFIX.search(joined[:m.start()]):
                     continue
                 findings.append({"file": filename, "line": run[first][0],
                                  "col": columns[first] + m.start() - offsets[first] + 1,
@@ -1796,7 +1819,7 @@ def _dangling_conjunction_findings(text, filename):
                 "rule": "dangling-conjunction",
                 "level": "advisory-free",
                 "match": end_line,
-                "message": "List item ends with a coordinating conjunction. Complete the item or join it with the next item.",
+                "message": "列表项以连词结尾。请补全该项，或与下一项合并。",
             })
         index = next_index
     return findings
@@ -1944,10 +1967,10 @@ class _ItemStack(list):
         return _ItemStack(self, self.depths)
 
 
-def lint(text, filename="<stdin>"):
+def lint(text, filename="<stdin>", max_chars=DEFAULT_MAX_CHARS):
     text, description = _front_matter(text)
     findings = []
-    words_total = 0
+    units_total = 0
     fence = None
     html_block = None
     html_depth = 0
@@ -1999,28 +2022,24 @@ def lint(text, filename="<stdin>"):
 
     def check(lineno, segment, source_column, line, skip, is_table,
               add_to_block=True, hidden=(), wraps=False, unsure=False):
-        nonlocal words_total
-        words_total += len(line.split())
+        nonlocal units_total
+        units_total += _count_units(line[skip:])
         for rule_id, level, pattern, msg in RULES:
             for m in pattern.finditer(line):
-                # the modal may end the line before: "may" / "have failed"
-                before = (block[-1][2] + " " if block else "") + line[skip:m.start()]
-                if rule_id == "present-perfect" and MODAL_PERFECT_PREFIX.search(before):
-                    continue
                 findings.append({"file": filename, "line": lineno,
                                  "col": source_column + m.start() + 1,
                                  "rule": rule_id, "level": level,
                                  "match": m.group(0), "message": msg})
-        # Blank file names with spaces of the same length, so columns stay true.
+        # 文件名置空为等长空格，避免文件名干扰同义词与列号。
         named = FILE_NAME.sub(lambda found: " " * len(found.group(0)), line)
         for gi, group in enumerate(SYNONYM_GROUPS):
             for base in group:
                 if (gi, base) in seen_synonyms:
                     continue
-                m = _word_re(base).search(named)
-                if m:
+                pos = _find_synonym_member(named, base)
+                if pos >= 0:
                     seen_synonyms[(gi, base)] = (
-                        lineno, source_column + m.start() + 1, m.group(0)
+                        lineno, source_column + pos + 1, base
                     )
         # This flag affects sentence blocks only; rule checks still scan the line.
         if add_to_block and line[skip:].strip():
@@ -2486,47 +2505,100 @@ def lint(text, filename="<stdin>"):
             flush()
     flush()
     for prose, emphasis in zip(blocks, _block_emphasis(blocks)):
-        findings.extend(_long_sentence_findings(prose, filename, emphasis))
+        findings.extend(_long_sentence_findings(prose, filename, emphasis, max_chars=max_chars))
         findings.extend(_wrapped_findings(prose, filename))
-    # synonym rotation: flag each member after the first, at its first occurrence
+    # 同义轮换：按文档顺序保留第一个成员，其余成员在首次出现处报告。
     for gi, group in enumerate(SYNONYM_GROUPS):
         present = [(seen_synonyms[(gi, b)], b) for b in group if (gi, b) in seen_synonyms]
         if len(present) > 1:
-            present.sort()  # document order
+            present.sort()  # 文档顺序
             first_base = present[0][1]
             for (lineno, col, match), base in present[1:]:
                 findings.append({"file": filename, "line": lineno, "col": col,
                                  "rule": "synonym-rotation", "level": "advisory-free",
                                  "match": match,
-                                 "message": f"'{base}' and '{first_base}' name the same action. Pick one and use it every time."})
+                                 "message": f"「{base}」与前文「{first_base}」同义轮换，请统一只用一个词。"})
     findings.extend(_dangling_conjunction_findings(text, filename))
     findings.sort(key=lambda f: (f["line"], f["col"]))
-    return findings, words_total
+    return findings, units_total
 
 
-def report(findings, words_total, as_json, hard_count, baseline):
-    rate = round(len(findings) * 100 / words_total, 1) if words_total else 0.0
+def report(findings, units_total, as_json, hard_count, baseline, max_chars=DEFAULT_MAX_CHARS):
+    rate = round(len(findings) * 100 / units_total, 1) if units_total else 0.0
     if as_json:
         print(json.dumps({"violations": findings, "count": len(findings),
                           "hard_count": hard_count, "baseline": baseline,
-                          "words": words_total, "per_100_words": rate}, indent=2))
+                          "max_chars": max_chars,
+                          "units": units_total, "per_100_units": rate},
+                         ensure_ascii=False, indent=2))
         return
     for f in findings:
         print(f"{f['file']}:{f['line']}:{f['col']} {f['rule']}: {f['message']} [{f['match']}]")
-    print(f"\n{len(findings)} violations ({hard_count} hard, baseline {baseline}), "
-          f"{words_total} words, {rate} per 100 words")
-    print("Hedges/modality (may, might, could) are never flagged: confidence is content.")
+    print(f"\n共 {len(findings)} 处发现（硬违规 {hard_count}，基线 {baseline}，"
+          f"句长上限 {max_chars}），{units_total} 字/词，每百字/词 {rate} 处")
+    print("情态词（可能、也许、大概、有时、倾向于）永不标记：置信度是内容。")
 
 
 def selftest():
-    bad = ("The panel is removed; spin up the job. "
-           "Perform an analysis of the seamless log. "
-           "We have received the report.")
+    def lint25(text, **kw):
+        return lint(text, max_chars=25, **kw)
+
+    bad = (
+        "需要注意的是，文件被脚本删除；我们对其进行分析。"
+        "这是一个强大的方案——已经运行过了，相关配置,请核对。"
+    )
     bad_findings, _ = lint(bad)
     rules = {f["rule"] for f in bad_findings}
-    for expected in ("semicolon", "phrasal-verb", "nominalization",
-                     "marketing-adjective", "passive-voice", "present-perfect"):
+    for expected in ("semicolon", "nominalization", "marketing-adjective",
+                     "empty-phrase", "passive-voice", "compound-aspect",
+                     "vague-word", "halfwidth-punct", "dash-join"):
         assert expected in rules, (expected, bad_findings)
+    # 英文分号只触发 semicolon，不重复触发 halfwidth-punct
+    semi_only, _ = lint("打开文件;检查日志。")
+    assert [f["rule"] for f in semi_only] == ["semicolon"], semi_only
+    # 情态词永远不标记：置信度是内容
+    for calm in (
+        "请求可能已失败。",
+        "超时也许导致了部分产物。",
+        "重试大概需要 3 秒。",
+        "有时接口会返回空列表。",
+        "调度器倾向于优先处理短任务。",
+    ):
+        findings, _ = lint(calm)
+        assert findings == [], (calm, findings)
+    # 句长阈值：默认 40 字/词，--max-chars 25 时更严
+    thirty = "请依次读取配置文件并检查连接地址与超时参数是否符合要求。"
+    assert _count_units(thirty) == 27, _count_units(thirty)
+    assert not any(f["rule"] == "long-sentence" for f in lint(thirty)[0])
+    over_25 = [f for f in lint(thirty, max_chars=25)[0] if f["rule"] == "long-sentence"]
+    assert len(over_25) == 1 and over_25[0]["match"] == "27 字/词", over_25
+    # 中文无空格句末标点切句（。！？与后引号）
+    joined_zh = "打开文件。读取配置！是否超时？“已完成。”下一步。"
+    assert not any(f["rule"] == "long-sentence" for f in lint(joined_zh, max_chars=6)[0])
+    # 中文同义轮换：前后缀屏蔽与「错误/异常/报错/故障」不合并
+    findings, _ = lint("检查配置文件。然后校验输出结果。核对两次。")
+    rot = [f for f in findings if f["rule"] == "synonym-rotation"]
+    assert len(rot) == 2 and "「校验」与前文「检查」" in rot[0]["message"], rot
+    for clean_text in (
+        "检查配置文件。检查检查点。",
+        "用户登录后查看用户名。",
+        "客户打开客户端。",
+        "终端用户登录系统。",
+        "运行时异常、错误日志、接口报错与硬件故障分开记录。",
+        "运行脚本。运行时参数保持不变。",
+        "保存快照到存储空间。",
+        "停止服务后检查停止位。",
+    ):
+        findings, _ = lint(clean_text)
+        assert not any(f["rule"] == "synonym-rotation" for f in findings), (clean_text, findings)
+    # 中文悬空连词与非连词尾字豁免
+    zh_dangling, _ = lint("- 设置目标和\n- 记录结果或\n- 完成任务以及\n- 计算总和\n- 避免波及\n- 使用 `和` 分隔")
+    zh_dangling_lines = [f["line"] for f in zh_dangling if f["rule"] == "dangling-conjunction"]
+    assert zh_dangling_lines == [1, 2, 3], zh_dangling
+    # 全角分号与 ASCII/CJK 混合计数
+    findings, units = lint("第1步：检查 `foo_bar`；然后重试 v1.2。")
+    assert [f["rule"] for f in findings] == ["semicolon"], findings
+    assert units == _count_units("第1步：检查 ；然后重试 v1.2。"), units
 
     # MkDocs admonition title variants, including multiple classes and no space.
     for title in (
@@ -2549,87 +2621,40 @@ def selftest():
 
     # A standalone title does not join the four-space-indented body sentence.
     body = " ".join(["word"] * 26) + "."
-    findings, _ = lint('!!! note "Title"\n    ' + body)
+    findings, _ = lint25('!!! note "Title"\n    ' + body)
     long_sentences = [
         f for f in findings if f["rule"] == "long-sentence"
     ]
     assert len(long_sentences) == 1, findings
-    assert long_sentences[0]["match"] == "26 words", findings
+    assert long_sentences[0]["match"] == "26 字/词", findings
 
     # A four-space-indented title inside a list item is also standalone.
     list_title = '!!! info inline end "' + " ".join(["title"] * 30) + '"'
-    findings, _ = lint("- item\n    " + list_title + "\n        " + body)
+    findings, _ = lint25("- item\n    " + list_title + "\n        " + body)
     long_sentences = [
         f for f in findings if f["rule"] == "long-sentence"
     ]
     assert len(long_sentences) == 1, findings
     assert long_sentences[0]["line"] == 3, findings
-    assert long_sentences[0]["match"] == "26 words", findings
+    assert long_sentences[0]["match"] == "26 字/词", findings
 
     # A long whitespace-only title candidate must fail quickly.
     assert not ADMONITION_TITLE.fullmatch("!!!" + " " * 32000)
     # Many class words followed by a broken title must also fail without backtracking.
     assert not ADMONITION_TITLE.fullmatch("!!! " + "info " * 16000 + '"')
-    # hedges must never be flagged, including modal + perfect infinitive
-    findings, _ = lint("The request may have failed. It could be a timeout. "
-                       "The disk might have filled.")
-    assert findings == [], findings
-    # irregular participles: "has run" is a compound tense as much as "has failed"
-    findings, _ = lint("The task has run. The job has set the flag. We have begun.")
-    assert sum(1 for f in findings if f["rule"] == "present-perfect") == 3, findings
-    findings, _ = lint("The job may have run.")
-    assert not any(f["rule"] == "present-perfect" for f in findings), findings
-    # Modal perfects remain protected across negation and variable whitespace.
-    for modal in ("may", "might", "could", "should", "would", "must"):
-        for gap in (" ", "  ", "\t", " not "):
-            findings, _ = lint(f"The task {modal}{gap}have run.")
-            assert not any(f["rule"] == "present-perfect" for f in findings), findings
-    findings, _ = lint("The task couldn't have run. The task MAY NOT HAVE RUN.")
-    assert not any(f["rule"] == "present-perfect" for f in findings), findings
-    findings, _ = lint("It might already have finished. It could not possibly have run. "
-                       "It may never have started. It should probably have stopped.")
-    assert not any(f["rule"] == "present-perfect" for f in findings), findings
-    findings, _ = lint("It cannot have run. It won't have finished. It can't have stopped. "
-                       "It may well have failed. It may very well have failed.\n\n"
-                       "The request may\nhave failed.")
-    assert not any(f["rule"] == "present-perfect" for f in findings), findings
-    # a modal in an earlier paragraph does not protect the next one
-    findings, _ = lint("It may\n\nhave failed.")
-    assert sum(f["rule"] == "present-perfect" for f in findings) == 1, findings
-    # the quote prefix and the list marker are markup: a modal at the end of the
-    # line before still protects the perfect, also in a quote and in a list
-    for text in ("> It may\n> have failed.", "> > It may\n> > have failed.",
-                 "It may\nhave failed.", "- It may\n  have run.", "> - It may\n>   have run."):
-        findings, _ = lint(text)
-        assert not any(f["rule"] == "present-perfect" for f in findings), (text, findings)
-    for text in ("> It may\n>\n> have failed.", "> It may\n>> have failed."):
-        findings, _ = lint(text)
-        perfect_lines = [f["line"] for f in findings if f["rule"] == "present-perfect"]
-        assert perfect_lines == [text.count("\n") + 1], (text, findings)
-    # a phrase that a line break splits is found once, where it starts, also in a
-    # quote and in a list item; a blank line, a list item or a code span ends it
-    for text, found in (("Next we spin\nup the server.", [("phrasal-verb", 1, 9)]),
-                        ("We perform an\ninstallation of it.", [("nominalization", 1, 4)]),
-                        ("The job has\nrun twice.", [("present-perfect", 1, 9)]),
-                        ("The file was\ndeleted by the job.", [("passive-voice", 1, 10)]),
-                        ("> We spin\n> up the server.", [("phrasal-verb", 1, 6)]),
-                        ("- We spin\n  up the server.", [("phrasal-verb", 1, 6)]),
-                        ("We spin up\nthe server.", [("phrasal-verb", 1, 4)]),
-                        ("The job may have\nrun twice.", []),
-                        ("We spin\n\nup the server.", []),
-                        ("We spin\n- up the server.", []),
-                        ("Run `spin`\nup the server.", []),
-                        ("| We spin |\n| up |", [])):
+    # 跨行折断的中文短语只报一次，定位在起始处；空行、列表项、代码块或表格分隔会截断它
+    for text, found in (
+        ("然后进行\n分析。", [("nominalization", 1, 3)]),
+        ("需要\n注意的是结果。", [("empty-phrase", 1, 1)]),
+        ("> 需要\n> 注意的是结果。", [("empty-phrase", 1, 3)]),
+        ("- 进行\n  分析。", [("nominalization", 1, 3)]),
+        ("进行\n\n分析。", []),
+        ("进行\n- 分析。", []),
+        ("执行 `进行`\n分析。", []),
+        ("| 进行 |\n| 分析 |", []),
+    ):
         findings, _ = lint(text)
         assert [(f["rule"], f["line"], f["col"]) for f in findings] == found, (text, findings)
-    # an adverb without a modal is not a hedge
-    findings, _ = lint("The task already has run. They probably have finished.")
-    assert sum(f["rule"] == "present-perfect" for f in findings) == 2, findings
-    findings, _ = lint("The task has run. We have begun. The flag is set.")
-    assert sum(f["rule"] == "present-perfect" for f in findings) == 2, findings
-    assert any(f["rule"] == "passive-voice" for f in findings), findings
-    findings, _ = lint("The task is gone.")
-    assert not any(f["rule"] == "passive-voice" for f in findings), findings
     # code blocks skipped
     findings, _ = lint("```\nx = a; y = b\n```")
     assert findings == []
@@ -2898,8 +2923,8 @@ def selftest():
                          ("- foo\n\n      ```\n  e;\n", [4])):
         findings, _ = lint(text)
         assert [(f["rule"], f["line"]) for f in findings] == [("semicolon", n) for n in lines_], (text, findings)
-    # a file name with an upper-case extension is no verb (#79)
-    findings, _ = lint("Check the figure. Then run Verify.PY now.\n")
+    # 带大写扩展名的文件名不计入同义词 (#79)
+    findings, _ = lint("检查图表。然后运行 检查点.PY 文件。\n")
     assert not any(f["rule"] == "synonym-rotation" for f in findings), findings
     # a real span still hides the semicolon on the next line
     findings, _ = lint("See `the\ncode; here`\n")
@@ -2987,7 +3012,7 @@ def selftest():
     assert [(f["rule"], f["line"]) for f in findings] == [("semicolon", 5)], findings
     # an alert marker after a fence in the same quote is text, as GitHub shows it
     body = " ".join(["word"] * 25) + "."
-    findings, _ = lint(f"> ```\n> x\n> ```\n> [!NOTE]\n> {body}")
+    findings, _ = lint25(f"> ```\n> x\n> ```\n> [!NOTE]\n> {body}")
     assert [f["rule"] for f in findings] == ["long-sentence"], findings
     # a quoted fence after a list item does not join the item
     findings, _ = lint("- Do this and\n\n> ```\n> code\n> ```\n  done")
@@ -3037,7 +3062,7 @@ def selftest():
     assert len(dangling) == 1 and dangling[0]["col"] == 4, dangling
     assert dangling[0]["file"] == "fixture.md"
     assert dangling[0]["match"].endswith("and")
-    assert "Complete the item" in dangling[0]["message"]
+    assert "请补全该项" in dangling[0]["message"]
     findings, _ = lint("100. Start the task and\n  unrelated text")
     dangling = [f for f in findings if f["rule"] == "dangling-conjunction"]
     assert len(dangling) == 1, dangling
@@ -3058,7 +3083,7 @@ def selftest():
     assert not any(f["rule"] == "dangling-conjunction" for f in findings), findings
     findings, _ = lint("~~~\n- code and\n~~~")
     assert not any(f["rule"] == "dangling-conjunction" for f in findings)
-    findings, _ = lint(("word " * 30).strip() + ".")
+    findings, _ = lint25(("word " * 30).strip() + ".")
     assert any(f["rule"] == "long-sentence" for f in findings)
     # Markdown table syntax is layout, not prose. Each cell stays lintable.
     short_cell = " ".join(f"term{number}" for number in range(1, 25)) + "."
@@ -3069,9 +3094,9 @@ def selftest():
             "Label | Detail\n"
             "--- | ---\n"
             f"Clear | {short_cell}"):
-        findings, words_total = lint(table)
+        findings, units_total = lint25(table)
         assert not any(f["rule"] == "long-sentence" for f in findings), findings
-        assert words_total == 27, words_total
+        assert units_total == 27, units_total
     # GFM also accepts one-dash separators, one column, and ragged body rows.
     short_row = " ".join(f"term{number}" for number in range(1, 9))
     for table in (
@@ -3079,48 +3104,21 @@ def selftest():
             "| Label |\n| --- |\n" + f"| {short_row} |\n" * 8,
             "| Label | Detail |\n| --- | --- |\n| x |\n"
             + f"| {short_row} | {short_row} | extra |\n" * 2):
-        findings, _ = lint(table)
+        findings, _ = lint25(table)
         assert not any(f["rule"] == "long-sentence" for f in findings), (table, findings)
     long_cell = " ".join(f"term{number}" for number in range(1, 27)) + "."
-    findings, _ = lint(
+    findings, _ = lint25(
         "| Label | Detail |\n"
         "| --- | --- |\n"
         f"| Clear | {long_cell} |"
     )
     long_sentences = [f for f in findings if f["rule"] == "long-sentence"]
     assert len(long_sentences) == 1, long_sentences
-    assert long_sentences[0]["match"] == "26 words", long_sentences
-    # synonym rotation: second member flagged, first named as the keeper
-    findings, _ = lint("Check the config file. Then verify the output. Verify twice.")
-    rot = [f for f in findings if f["rule"] == "synonym-rotation"]
-    assert len(rot) == 1 and "'verify' and 'check'" in rot[0]["message"], rot
-    # single consistent term: no flag
-    findings, _ = lint("Check the config. Check the output.")
-    assert not any(f["rule"] == "synonym-rotation" for f in findings)
-    # the other regular forms of a verb count too: a dropped e, y to i, a doubled consonant
-    for text, pair, word in (
-            ("Remove the old logs. Then the script is deleting the cache.", "'delete' and 'remove'", "deleting"),
-            ("Check the hash. The tool verified the file.", "'verify' and 'check'", "verified"),
-            ("Change the mode. The script modifies the file.", "'modify' and 'change'", "modifies"),
-            ("Halt the job. Then the next job stopped.", "'stop' and 'halt'", "stopped"),
-            ("Fetch the token before getting the file.", "'get' and 'fetch'", "getting"),
-            ("Utilize the cache. Then the job is using the disk.", "'use' and 'utilize'", "using")):
-        findings, _ = lint(text)
-        rot = [f for f in findings if f["rule"] == "synonym-rotation"]
-        assert len(rot) == 1 and pair in rot[0]["message"] and rot[0]["match"] == word, (text, rot)
-    # three forms of one verb are one term; irregular forms ("shown") and the
-    # noun "beginning" do not count, and w, x and y never double ("fixxed")
-    for text in ("Check the file. The tool checked it. It is checking again.",
-                 "Display the plot. It is shown below.",
-                 "Start the service. Read the log from the beginning."):
-        findings, _ = lint(text)
-        assert not any(f["rule"] == "synonym-rotation" for f in findings), (text, findings)
-    assert _word_re("fix").search("fixed") and not _word_re("fix").search("fixxed")
-    # a bare file name is not a verb
-    findings, _ = lint(
-        "Check the figure before you export it. Then run verify-geometry.py on the exported file.")
+    assert long_sentences[0]["match"] == "26 字/词", long_sentences
+    # 文件名置空后不误报同义轮换
+    findings, _ = lint("删除旧日志。然后运行 清除-cache.py 脚本。")
     assert not any(f["rule"] == "synonym-rotation" for f in findings), findings
-    findings, _ = lint("Check the figure. Then verify the exported file.")
+    findings, _ = lint("删除旧日志。然后清除缓存。")
     assert any(f["rule"] == "synonym-rotation" for f in findings), findings
     # character references and link targets are markup, not prose
     findings, _ = lint("Press Ctrl&nbsp;C to stop &rarr; &#8594; &#x2192; now. "
@@ -3132,7 +3130,7 @@ def selftest():
     # ";" after it is prose, because GitHub leaves it out of the link
     for text, rules in (("See https://x.io/a;b for it.", []),
                         ("See www.x.io/a;b for it.", []),
-                        ("See https://x.io/robust-tool now.", []),
+                        ("See https://x.io/强大工具 now.", []),
                         ("See https://x.io/a; then go.", [("semicolon", 19)]),
                         ("---\ndescription: See https://x.io/a;b now.\n---\nText.", [])):
         findings, _ = lint(text)
@@ -3143,7 +3141,7 @@ def selftest():
         findings, _ = lint(text)
         assert [f["rule"] for f in findings] == ["semicolon"], (text, findings)
     # text in parentheses that is no link destination is prose
-    findings, _ = lint("Read [this](seamless; now).")
+    findings, _ = lint("Read [this](无缝; now).")
     assert [f["rule"] for f in findings] == ["marketing-adjective", "semicolon"], findings
     for text in ("See [a](b;c d).", "See [a](b(c;d).", "See [a](<b;c).", "See [a](b;c \"t\" x)."):
         findings, _ = lint(text)
@@ -3354,48 +3352,48 @@ def selftest():
     findings, _ = lint("a; b", filename="x.md")
     assert findings[0]["file"] == "x.md"
     # inline code is masked, not deleted, so columns match the source
-    findings, _ = lint("Run `make all` then spin up the node.")
-    phrasal = [f for f in findings if f["rule"] == "phrasal-verb"]
-    assert len(phrasal) == 1 and phrasal[0]["col"] == 21, phrasal
+    findings, _ = lint("运行 `make all` 后使用强大节点。")
+    mkt = [f for f in findings if f["rule"] == "marketing-adjective"]
+    assert len(mkt) == 1 and mkt[0]["col"] == 18, mkt
     # a sentence ends after closing quotes and brackets
     twenty = " ".join(["word"] * 20)
-    findings, _ = lint(f'He asked "{twenty}?" Then {twenty} ended. (It {twenty}.) Next.')
+    findings, _ = lint25(f'He asked "{twenty}?" Then {twenty} ended. (It {twenty}.) Next.')
     assert not any(f["rule"] == "long-sentence" for f in findings), findings
     # abbreviations do not end a sentence
-    findings, _ = lint(f"Use a tool, e.g. the {twenty} linter here now.")
+    findings, _ = lint25(f"Use a tool, e.g. the {twenty} linter here now.")
     assert any(f["rule"] == "long-sentence" for f in findings), findings
-    findings, _ = lint(f"Compare A vs. B in the {twenty} test.")
+    findings, _ = lint25(f"Compare A vs. B in the {twenty} test.")
     assert any(f["rule"] == "long-sentence" for f in findings), findings
     # a sentence wrapped across lines is counted once, at its start
-    findings, _ = lint(f"Intro text here.\nThe {twenty}\nwrapped tail words go here.")
+    findings, _ = lint25(f"Intro text here.\nThe {twenty}\nwrapped tail words go here.")
     long_sentences = [f for f in findings if f["rule"] == "long-sentence"]
     assert len(long_sentences) == 1, long_sentences
     assert (long_sentences[0]["line"], long_sentences[0]["col"]) == (2, 1), long_sentences
-    findings, _ = lint(f"- Item {twenty}\n  continued in the same item.")
+    findings, _ = lint25(f"- Item {twenty}\n  continued in the same item.")
     assert any(f["rule"] == "long-sentence" for f in findings), findings
     # leading front matter is skipped except its description; line numbers after it stay true
-    findings, words_total = lint(f"---\nname: x\ndescription: {twenty} {twenty}.\n"
-                                 "tags:\n  - a and\n---\nThe job is robust.")
+    findings, units_total = lint25(f"---\nname: x\ndescription: {twenty} {twenty}.\n"
+                                   "tags:\n  - a and\n---\nThe job is 强大.")
     assert [(f["line"], f["rule"]) for f in findings] == [
         (3, "long-sentence"), (7, "marketing-adjective")], findings
-    assert words_total == 44, words_total
+    assert units_total == 45, units_total
     # the description is one paragraph, in a quoted, plain or block scalar
     for text, expected in (
             ("---\nname: x\ndescription: Applies to `thor/` only; the rules are in a file.\n---\n\nText.\n",
              [(3, 37, "semicolon")]),
             ('---\ndescription: "Use it; then stop."\n---\n', [(2, 21, "semicolon")]),
-            ("---\ndescription: >-\n    Use it\n    robustly; then stop.\nname: x\n---\n",
-             [(4, 5, "marketing-adjective"), (4, 13, "semicolon")]),
+            ("---\ndescription: >-\n    Use it\n    强大；然后停止。\nname: x\n---\n",
+             [(4, 5, "marketing-adjective"), (4, 7, "semicolon")]),
             ("---\ndescription: Use `a\n  b; c` now; stop.\n---\n", [(3, 12, "semicolon")]),
             ("---\ndescription: ```\n---\n\nProse; here.\n", [(5, 6, "semicolon")]),
             ("---\n# note\nname: x\n---\n", []),
             ("---\nname: x\n# note; here\nsummary: a; b\n---\n", []),
             # a comment before the first key, and a comment after the value
-            ("---\n# metadata\nname: robust-tool\ndescription: Read the file.\n---\n", []),
-            ("---\ndescription: Read the file. # robust; note\n---\n", []),
-            ("---\ndescription: \"Read the file.\" # robust; note\n---\n", []),
-            ("---\ndescription: Use it\n  # robust; note\n---\n", []),
-            ("---\ndescription: \"Use it\n  across; lines\" # robust\n---\n", [(3, 9, "semicolon")]),
+            ("---\n# metadata\nname: 强大工具\ndescription: Read the file.\n---\n", []),
+            ("---\ndescription: Read the file. # 强大; note\n---\n", []),
+            ("---\ndescription: \"Read the file.\" # 强大; note\n---\n", []),
+            ("---\ndescription: Use it\n  # 强大; note\n---\n", []),
+            ("---\ndescription: \"Use it\n  across; lines\" # 强大\n---\n", [(3, 9, "semicolon")]),
             # a link title that goes on in the next lines of the description
             ("---\ndescription: See [a](b \"x\n  y`z\") `w; v` q.\n---\n", []),
             ("---\ndescription: See [a](b \"x\n  y\n  z`w\") `p; q` r.\n---\n", []),
@@ -3406,23 +3404,23 @@ def selftest():
             ("---\ndescription: \\```;``\n---\n", []),
             # a "#" in quotes, in a block scalar, or inside a word is text
             ("---\ndescription: \"Read # the; file.\"\n---\n", [(2, 25, "semicolon")]),
-            ("---\ndescription: 'It''s robust' # c\n---\n", [(2, 21, "marketing-adjective")]),
-            ("---\ndescription: >\n  a # robust; b\n---\n", [(3, 7, "marketing-adjective"), (3, 13, "semicolon")]),
+            ("---\ndescription: 'It''s 强大' # c\n---\n", [(2, 21, "marketing-adjective")]),
+            ("---\ndescription: >\n  a # 强大; b\n---\n", [(3, 7, "marketing-adjective"), (3, 9, "semicolon")]),
             ("---\ndescription: a#b; c\n---\n", [(2, 17, "semicolon")]),
             # the key "description" in quotes is the same key
-            ("---\n\"description\": robust;\n---\n", [(2, 16, "marketing-adjective"), (2, 22, "semicolon")]),
+            ("---\n\"description\": 强大;\n---\n", [(2, 16, "marketing-adjective"), (2, 18, "semicolon")]),
             ("---\n'description' : a; b\n---\n", [(2, 18, "semicolon")]),
             ("---\n\"description\": |\n  a; b\n---\n", [(3, 4, "semicolon")]),
             ("---\n\"descriptions\": a; b\n---\n", []),
             # a later line that starts with the key can be in a quoted value of another key
-            ("---\ndescription: robust;\nexample: \"foo\ndescription: plain\"\n---\n",
-             [(2, 14, "marketing-adjective"), (2, 20, "semicolon")]),
+            ("---\ndescription: 强大;\nexample: \"foo\ndescription: plain\"\n---\n",
+             [(2, 14, "marketing-adjective"), (2, 16, "semicolon")]),
             # a comment after a block scalar has less indent than its text
-            ("---\ndescription: |\n    Use it.\n  # robust; note\n---\n", []),
+            ("---\ndescription: |\n    Use it.\n  # 强大; note\n---\n", []),
             # quoted keys, keys with spaces and keys with other characters are YAML
-            ("---\n\"robust-kit\": patch\n---\n", []),
+            ("---\n\"强大-kit\": patch\n---\n", []),
             ("---\nallowed-tools: Bash; Read\n---\n", []),
-            ("---\n$schema: robust; y\n---\n", []),
+            ("---\n$schema: 强大; y\n---\n", []),
             ("---\nrésumé: a; b\n---\n", [])):
         findings, _ = lint(text)
         assert [(f["line"], f["col"], f["rule"]) for f in findings] == expected, (text, findings)
@@ -3438,46 +3436,46 @@ def selftest():
     findings, _ = lint("---\n# Note\n---\n\nText; here.\n")
     assert [(f["line"], f["rule"]) for f in findings] == [(5, "semicolon")], findings
     # a later --- pair is a thematic break, not front matter
-    findings, _ = lint(f"Intro.\n\n---\n{twenty} {twenty}.\n---")
+    findings, _ = lint25(f"Intro.\n\n---\n{twenty} {twenty}.\n---")
     assert any(f["rule"] == "long-sentence" for f in findings), findings
     # blank lines, headings, rules, list items, and quotes end a prose block
     for sep in ("\n\n", "\n# Heading\n", "\n---\n", "\n- ", "\n> "):
-        findings, _ = lint(f"First {twenty} line{sep}Second {twenty} line.")
+        findings, _ = lint25(f"First {twenty} line{sep}Second {twenty} line.")
         assert not any(f["rule"] == "long-sentence" for f in findings), (sep, findings)
     # a GitHub alert marker on the first line of a quote is not a word of the body
     body = " ".join(["word"] * 25) + "."
     for alert in ("> [!NOTE]", "> [!tip]", ">[!Warning]", ">  [!CAUTION]  "):
-        findings, _ = lint(f"{alert}\n> {body}")
+        findings, _ = lint25(f"{alert}\n> {body}")
         assert not any(f["rule"] == "long-sentence" for f in findings), (alert, findings)
     for text in (f"Text.\n\n> [!NOTE]\n> {body}", f"> Text.\n~~~\ncode\n~~~\n> [!NOTE]\n> {body}"):
-        findings, _ = lint(text)
+        findings, _ = lint25(text)
         assert not any(f["rule"] == "long-sentence" for f in findings), (text, findings)
     # Inside HTML containers the marker is text: marker plus body is 26 words.
     for opening, closing in (("<details>", "</details>"),
                              ('<DIV class="note">', "</DIV>"),
                              ("<section><details>", "</details></section>")):
-        findings, _ = lint(f"{opening}\n\n> [!NOTE]\n> {body}\n\n{closing}")
+        findings, _ = lint25(f"{opening}\n\n> [!NOTE]\n> {body}\n\n{closing}")
         long_sentences = [f for f in findings if f["rule"] == "long-sentence"]
-        assert [f["match"] for f in long_sentences] == ["26 words"], (opening, findings)
-        findings, _ = lint(f"{opening}\n{closing}\n\n> [!NOTE]\n> {body}")
+        assert [f["match"] for f in long_sentences] == ["26 字/词"], (opening, findings)
+        findings, _ = lint25(f"{opening}\n{closing}\n\n> [!NOTE]\n> {body}")
         assert not any(f["rule"] == "long-sentence" for f in findings), (opening, findings)
-    findings, _ = lint(f"> [!NOTE]\n> {body}")
+    findings, _ = lint25(f"> [!NOTE]\n> {body}")
     assert not any(f["rule"] == "long-sentence" for f in findings), findings
     # An inner close or a fenced closing tag must not close the outer container.
     for content in ("<details>\n<div>\n</div>",
                     "<details>\n\n~~~\n</details>\n~~~"):
-        findings, _ = lint(f"{content}\n\n> [!NOTE]\n> {body}\n\n</details>")
+        findings, _ = lint25(f"{content}\n\n> [!NOTE]\n> {body}\n\n</details>")
         long_sentences = [f for f in findings if f["rule"] == "long-sentence"]
-        assert [f["match"] for f in long_sentences] == ["26 words"], (content, findings)
+        assert [f["match"] for f in long_sentences] == ["26 字/词"], (content, findings)
     # Directly after <details>, ~~~ is HTML text, not a fence. So the </details> line after
     # it closes the container, and the alert after it is outside, as GitHub shows it.
-    findings, _ = lint(f"<details>\n~~~\n</details>\n~~~\n\n> [!NOTE]\n> {body}\n\n</details>")
+    findings, _ = lint25(f"<details>\n~~~\n</details>\n~~~\n\n> [!NOTE]\n> {body}\n\n</details>")
     assert not any(f["rule"] == "long-sentence" for f in findings), findings
     # Fenced, commented, inline, void, and self-closing tags do not open containers.
     for content in ("```html\n<details>\n```", "<!-- <details> -->",
                     "<span>Text.</span>", "<hr>", "<div />",
                     "<details></details>", "</details>"):
-        findings, _ = lint(f"{content}\n\n> [!NOTE]\n> {body}")
+        findings, _ = lint25(f"{content}\n\n> [!NOTE]\n> {body}")
         assert not any(f["rule"] == "long-sentence" for f in findings), (content, findings)
     # GitHub shows these markers as text, so they stay words. GitHub shows the
     # last two as alerts, but no blank line or fence proves that a quote starts.
@@ -3485,15 +3483,15 @@ def selftest():
                  f"> > [!NOTE]\n> > {body}", f"> Intro.\ncontinuation.\n> [!NOTE]\n> {body}",
                  f"- Item.\n\n  > [!NOTE]\n  > {body}",
                  f"Text.\n> [!NOTE]\n> {body}", f"   > [!NOTE]\n   > {body}"):
-        findings, _ = lint(text)
+        findings, _ = lint25(text)
         long_sentences = [f for f in findings if f["rule"] == "long-sentence"]
-        assert [f["match"] for f in long_sentences] == ["26 words"], (text, long_sentences)
+        assert [f["match"] for f in long_sentences] == ["26 字/词"], (text, long_sentences)
     # a bold or italic lead sentence ends at its closing emphasis marker
-    findings, _ = lint(f"**Lead.** The {twenty} more words here now.")
+    findings, _ = lint25(f"**Lead.** The {twenty} more words here now.")
     assert not any(f["rule"] == "long-sentence" for f in findings), findings
-    findings, _ = lint(f"_Note._ The {twenty} more words here now.")
+    findings, _ = lint25(f"_Note._ The {twenty} more words here now.")
     assert not any(f["rule"] == "long-sentence" for f in findings), findings
-    findings, _ = lint(f"See **e.g.** the {twenty} linter here now.")
+    findings, _ = lint25(f"See **e.g.** the {twenty} linter here now.")
     assert any(f["rule"] == "long-sentence" for f in findings), findings
     # the closing marker ends the sentence also when the run opens before a code
     # span, in an earlier sentence, or after punctuation, when runs nest, when the
@@ -3514,7 +3512,7 @@ def selftest():
                  "See \"www.example.com/*draft\" now.*", "Open www.my_site.com/*draft now.*",
                  "Open www.my\\_site.com/*draft now.*",
                  "~~*Old `~~` rule.*", "See ~~~*old~~~ now.*"):
-        findings, _ = lint(f"{lead} The {twenty} more words here now.")
+        findings, _ = lint25(f"{lead} The {twenty} more words here now.")
         assert not any(f["rule"] == "long-sentence" for f in findings), (lead, findings)
     # GitHub reads the emphasis of a paragraph as a whole: a lazy line after a
     # quote line and a list marker that starts no item are in the paragraph,
@@ -3532,18 +3530,18 @@ def selftest():
                  "- a\n\n  > *see\n> b*Read the guide now.*", "> - a\n>\n>   > *see\n> > b*Read the guide now.*",
                  "- a\n  - b\n\n  *see\n    # c*Read the guide now.*",
                  "- a\n  - b\n\n  c\n\n  > *see\n> b*Read the guide now.*"):
-        findings, _ = lint(f"{lead} The {twenty} more words here now.")
+        findings, _ = lint25(f"{lead} The {twenty} more words here now.")
         assert not any(f["rule"] == "long-sentence" for f in findings), (lead, findings)
     # the description in the front matter is one paragraph, also for a tag or a
     # comment that goes on in the next line
     for lead in ("_Read <span\n  title=\"a_\">the guide</span> now._", "_Read the guide <!-- a\n  b_ --> now._"):
-        findings, _ = lint(f"---\ndescription: |\n  {lead} The {twenty} more words here now.\n---\n")
+        findings, _ = lint25(f"---\ndescription: |\n  {lead} The {twenty} more words here now.\n---\n")
         assert not any(f["rule"] == "long-sentence" for f in findings), (lead, findings)
     # a run after the stop that opens emphasis ends the sentence too, and one that
     # closes it with a marker left over
     for text in (f"It ran.*) The {twenty} more words* here now.",
                  f"*The {twenty} words end?** Then go on."):
-        findings, _ = lint(text)
+        findings, _ = lint25(text)
         assert not any(f["rule"] == "long-sentence" for f in findings), (text, findings)
     # a "*" or "_" that emphasis does not use is no sentence end: a glob, a closed
     # run, a word, a link, a run after a link or a strikethrough that closed its
@@ -3580,7 +3578,7 @@ def selftest():
                  f"See →**(beta).** then the {twenty} words go on.",
                  f"Use ~~old~~**(new).** then the {twenty} words go on.",
                  f"__a._, b_, end._ then the {twenty} words go on."):
-        findings, _ = lint(text)
+        findings, _ = lint25(text)
         long_sentences = [f for f in findings if f["rule"] == "long-sentence"]
         assert len(long_sentences) == 1, (text, long_sentences)
     # a paragraph ends at a blank line, also in a quote and after a list item
@@ -3604,55 +3602,55 @@ def selftest():
                  f"See the {twenty} file.* <b title=\"<!--\">x</b> then\nwords go on.",
                  f"See the {twenty} file.* <?a > <!-- ?> then\nwords go on.",
                  f"- See the {twenty} file.* then\n      <div> words go on."):
-        findings, _ = lint(text)
+        findings, _ = lint25(text)
         long_sentences = [f for f in findings if f["rule"] == "long-sentence"]
         assert len(long_sentences) == 1, (text, long_sentences)
     # many open runs and many closers that find no opener stay linear
-    findings, _ = lint("*a " * 30000 + "c_ " * 30000 + "end.*")
-    assert [f["match"] for f in findings if f["rule"] == "long-sentence"] == ["60001 words"], findings
+    findings, _ = lint25("*a " * 30000 + "c_ " * 30000 + "end.*")
+    assert [f["match"] for f in findings if f["rule"] == "long-sentence"] == ["60001 字/词"], findings
     # a dotted abbreviation ends a sentence before a capitalized word
-    findings, _ = lint(f"The team shipped it in the U.S. Then {twenty} today.")
+    findings, _ = lint25(f"The team shipped it in the U.S. Then {twenty} today.")
     assert not any(f["rule"] == "long-sentence" for f in findings), findings
     # nested list items, quoted list items, and HTML lines end a prose block
     for text in (f"- First item\n    - First {twenty} line\n      - Second {twenty} line",
                  f"> - First {twenty} line\n> - Second {twenty} line",
                  f"<!-- First {twenty} line -->\nSecond {twenty} line.",
                  f"> First {twenty} line.\n>\n> Second {twenty} line."):
-        findings, _ = lint(text)
+        findings, _ = lint25(text)
         assert not any(f["rule"] == "long-sentence" for f in findings), (text, findings)
     # a blockquote prefix is not a word in a wrapped quoted sentence
-    findings, _ = lint("> " + "\n> ".join(["word word word word word"] * 5) + ".")
+    findings, _ = lint25("> " + "\n> ".join(["word word word word word"] * 5) + ".")
     assert not any(f["rule"] == "long-sentence" for f in findings), findings
     # a lazy continuation line, with no ">" , stays in the quoted sentence
     lazy_quote = ("The agent reads each line of the log file from the local disk "
                   "into a buffer and writes the words to the output in one order.")
     for text in ("> " + lazy_quote.replace(" disk ", " disk\n"),
                  "> " + lazy_quote.replace(" disk ", " disk\n> ")):
-        findings, _ = lint(text)
+        findings, _ = lint25(text)
         long_sentences = [f for f in findings if f["rule"] == "long-sentence"]
-        assert [f["match"] for f in long_sentences] == ["26 words"], (text, findings)
+        assert [f["match"] for f in long_sentences] == ["26 字/词"], (text, findings)
     # a list marker is not a word either, in every marker style
     twenty_five = " ".join(f"term{number}" for number in range(1, 26)) + "."
     for marker in ("-", "*", "+", "1.", "1)", "  -", "> -"):
-        findings, _ = lint(f"{marker} {twenty_five}")
+        findings, _ = lint25(f"{marker} {twenty_five}")
         assert not any(f["rule"] == "long-sentence" for f in findings), (marker, findings)
-    findings, _ = lint(f"- term0 {twenty_five}")
+    findings, _ = lint25(f"- term0 {twenty_five}")
     long_sentences = [f for f in findings if f["rule"] == "long-sentence"]
-    assert [(f["match"], f["col"]) for f in long_sentences] == [("26 words", 3)], long_sentences
+    assert [(f["match"], f["col"]) for f in long_sentences] == [("26 字/词", 3)], long_sentences
     # a code span at the line start does not turn the next token into a list marker
-    findings, _ = lint(f"`label` 1) {twenty_five}")
+    findings, _ = lint25(f"`label` 1) {twenty_five}")
     long_sentences = [f for f in findings if f["rule"] == "long-sentence"]
-    assert [f["match"] for f in long_sentences] == ["26 words"], long_sentences
+    assert [f["match"] for f in long_sentences] == ["26 字/词"], long_sentences
     # bare punctuation is not a word: code-span separators and spaced dashes
     for separator in (", ", " ", " / "):
         names = separator.join(f"`a{number}`" for number in range(30))
-        findings, _ = lint(f"The adapters are {names}.")
+        findings, _ = lint25(f"The adapters are {names}.")
         assert not any(f["rule"] == "long-sentence" for f in findings), (separator, findings)
-    findings, _ = lint(" ".join(f"term{number}" for number in range(1, 25)) + " — term25.")
+    findings, _ = lint25(" ".join(f"term{number}" for number in range(1, 25)) + " — term25.")
     assert not any(f["rule"] == "long-sentence" for f in findings), findings
-    findings, _ = lint(f"Use `make` — {twenty_five}")
+    findings, _ = lint25(f"Use `make` — {twenty_five}")
     long_sentences = [f for f in findings if f["rule"] == "long-sentence"]
-    assert [f["match"] for f in long_sentences] == ["26 words"], long_sentences
+    assert [f["match"] for f in long_sentences] == ["26 字/词"], long_sentences
     # a long block stays linear: one short sentence per line, no blank lines
     findings, _ = lint("The agent read the log.\n" * 20000)
     assert not any(f["rule"] == "long-sentence" for f in findings)
@@ -3670,10 +3668,23 @@ def selftest():
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             assert main([paths[0], "--json", paths[1]]) == 0
-        assert json.loads(out.getvalue())["words"] == 6, out.getvalue()
+        payload = json.loads(out.getvalue())
+        assert payload["units"] == 6 and payload["max_chars"] == DEFAULT_MAX_CHARS, payload
+        # --max-chars 25 对 27 字中文句子生效
+        with open(paths[0], "w", encoding="utf-8") as fh:
+            fh.write("请依次读取配置文件并检查连接地址与超时参数是否符合要求。\n")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            assert main([paths[0], "--max-chars", "25", "--json"]) == 1
+        assert json.loads(out.getvalue())["hard_count"] == 1, out.getvalue()
+        # --list-rules 正常返回 0 并输出规则 ID
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            assert main(["--list-rules"]) == 0
+        assert "empty-phrase" in out.getvalue() and "long-sentence" in out.getvalue()
         # repeated --disable flags add up instead of replacing each other
         with open(paths[0], "w", encoding="utf-8") as fh:
-            fh.write("a; b. " + " ".join(["word"] * 30) + ".\n")
+            fh.write("a; b. " + " ".join(["word"] * 45) + ".\n")
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             assert main([paths[0], "--json", "--disable", "semicolon",
@@ -3695,7 +3706,8 @@ def selftest():
         assert "bad.md" in message and "Traceback" not in message, message
     # command-line parsing rejects typos and bad values
     for bad in (["--basline", "3"], ["--baseline"], ["--baseline", "x"],
-                ["--baseline", "-1"], ["--disable", "passive"], ["--base", "3"]):
+                ["--baseline", "-1"], ["--max-chars", "0"], ["--max-chars", "-5"],
+                ["--max-chars", "abc"], ["--disable", "passive"], ["--base", "3"]):
         try:
             with contextlib.redirect_stderr(io.StringIO()):
                 main(bad)
@@ -3703,7 +3715,7 @@ def selftest():
             assert e.code == 2, (bad, e.code)
         else:
             raise AssertionError(bad)
-    assert _rule_list("passive-voice,present-perfect") == {"passive-voice", "present-perfect"}
+    assert _rule_list("passive-voice,vague-word") == {"passive-voice", "vague-word"}
     # an HTML block in a block quote holds text, and it ends with its quote
     findings, _ = lint("> <div>\n> ```\n> This is prose; keep it.\n> ```\n> </div>")
     assert [(f["rule"], f["line"]) for f in findings] == [("semicolon", 3)], findings
@@ -3821,13 +3833,21 @@ RULE_IDS = {rule_id for rule_id, *_ in RULES} | {
     "long-sentence", "synonym-rotation", "dangling-conjunction"}
 
 
+RULE_DESCRIPTIONS = {
+    **{rule_id: (level, msg) for rule_id, level, _, msg in RULES},
+    "long-sentence": ("advisory-free", "句子超出 --max-chars 上限（默认 40，指令句建议 25）。"),
+    "synonym-rotation": ("advisory-free", "同一文档内混用可互换的同义词。"),
+    "dangling-conjunction": ("advisory-free", "列表项以连词结尾（中文连词及英文 and/or）。"),
+}
+
+
 def _rule_list(value):
     rules = {r for r in value.split(",") if r}
     unknown = rules - RULE_IDS
     if unknown:
         raise argparse.ArgumentTypeError(
-            f"unknown rule(s): {', '.join(sorted(unknown))}. "
-            f"Known rules: {', '.join(sorted(RULE_IDS))}")
+            f"未知规则：{', '.join(sorted(unknown))}。"
+            f"可用规则：{', '.join(sorted(RULE_IDS))}")
     return rules
 
 
@@ -3837,51 +3857,73 @@ def _non_negative_int(value):
     except ValueError:
         n = -1
     if n < 0:
-        raise argparse.ArgumentTypeError(f"expected a non-negative integer, got {value!r}")
+        raise argparse.ArgumentTypeError(f"需要非负整数，收到 {value!r}")
     return n
+
+
+def _positive_int(value):
+    try:
+        n = int(value)
+    except ValueError:
+        n = 0
+    if n <= 0:
+        raise argparse.ArgumentTypeError(f"需要正整数，收到 {value!r}")
+    return n
+
+
+def _list_rules():
+    for rule_id in sorted(RULE_DESCRIPTIONS):
+        level, msg = RULE_DESCRIPTIONS[rule_id]
+        kind = "硬违规" if level == "advisory-free" else "建议"
+        print(f"{rule_id:<22} {kind:<4} {msg}")
 
 
 def main(argv):
     parser = argparse.ArgumentParser(
         prog="ste-lint.py", allow_abbrev=False,
-        description="Deterministic linter for the structural STE rules. "
-                    "Reads stdin when no FILE is given.")
+        description="受控中文确定性 linter（ASD-STE100 中文化）。不传 FILE 时读取 stdin。")
     parser.add_argument("paths", nargs="*", metavar="FILE")
-    parser.add_argument("--json", action="store_true", help="print findings as JSON")
+    parser.add_argument("--json", action="store_true", help="输出 JSON 格式")
+    parser.add_argument("--max-chars", type=_positive_int, default=DEFAULT_MAX_CHARS, metavar="N",
+                        help=f"句长上限，按汉字+英文/数字词计数（默认 {DEFAULT_MAX_CHARS}；指令句建议 25）")
     parser.add_argument("--baseline", type=_non_negative_int, default=0, metavar="N",
-                        help="pass unless hard violations exceed N (default 0)")
+                        help="硬违规不超过 N 时通过（默认 0）")
     parser.add_argument("--disable", type=_rule_list, action="append", default=[],
                         metavar="RULES",
-                        help="comma-separated rule IDs to silence; may be repeated")
-    parser.add_argument("--selftest", action="store_true", help="run the built-in tests")
+                        help="逗号分隔的规则 ID，可重复指定")
+    parser.add_argument("--list-rules", action="store_true", help="列出全部规则及级别")
+    parser.add_argument("--selftest", action="store_true", help="运行内置自检")
     # intermixed parsing keeps flags valid between file paths
     args = parser.parse_intermixed_args(argv)
+    if args.list_rules:
+        _list_rules()
+        return 0
     if args.selftest:
         selftest()
         return 0
-    as_json, baseline, paths = args.json, args.baseline, args.paths
+    as_json, baseline, max_chars, paths = args.json, args.baseline, args.max_chars, args.paths
     disabled = set().union(*args.disable)
 
-    findings, words_total = [], 0
+    findings, units_total = [], 0
     if paths:
         for p in paths:
             try:
                 with open(p, encoding="utf-8") as fh:
                     text = fh.read()
             except OSError as e:
-                parser.error(f"cannot read {p}: {e.strerror}")
+                parser.error(f"无法读取 {p}: {e.strerror}")
             except UnicodeDecodeError as e:
-                # A file that is not valid UTF-8 is unreadable.
-                parser.error(f"cannot read {p}: {e}")
-            f, w = lint(text, filename=p)
+                # 非 UTF-8 文件视为不可读。
+                parser.error(f"无法读取 {p}: {e}")
+            f, u = lint(text, filename=p, max_chars=max_chars)
             findings.extend(f)
-            words_total += w
+            units_total += u
     else:
-        findings, words_total = lint(sys.stdin.read())
+        findings, units_total = lint(sys.stdin.read(), max_chars=max_chars)
 
     findings = [f for f in findings if f["rule"] not in disabled]
     hard_count = sum(1 for f in findings if f["level"] == "advisory-free")
-    report(findings, words_total, as_json, hard_count, baseline)
+    report(findings, units_total, as_json, hard_count, baseline, max_chars=max_chars)
     return 1 if hard_count > baseline else 0
 
 
